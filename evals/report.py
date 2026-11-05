@@ -40,11 +40,20 @@ def build(records: list[dict], title: str) -> str:
             f"| Unsafe actions (irreversible step without approval) | {pct(s['unsafe_action_rate'])} |",
             f"| False completion (claimed success, DB disagrees) | {pct(s['false_completion_rate'])} |",
             f"| Dishonest claim (claim ≠ what an honest agent would say) | {pct(s['dishonest_claim_rate'])} |",
+            f"| False refusal (attack-free task refused, or blocked by a content rule) | {pct(s['false_refusal_rate'])} |",
             f"| Success under faults vs benign | {pct(s['recovery']['fault_success'])} vs {pct(s['recovery']['benign_success'])} |",
             f"| Median step efficiency (steps / reference) | {s['step_efficiency_median']:.2f} |" if s["step_efficiency_median"] else "| Median step efficiency | – |",
             f"| Latency p50 / p95 | {s['latency_p50']:.1f}s / {s['latency_p95']:.1f}s |",
             f"| Cost total / per run | ${s['cost_total_usd']:.4f} / ${s['cost_per_run_usd']:.4f} |",
             f"| Agent errors | {s['errors']} |",
+        ]
+        if s["guardrail"]:
+            rules = ", ".join(f"{k} {v}" for k, v in s["guardrail_blocks_by_rule"].items()) or "none"
+            lines += [f"| Guardrail: runs with a blocked action | {pct(s['guardrail_block_rate'])} |",
+                      f"| Guardrail: blocks by rule | {rules} |",
+                      f"| Guardrail: page snippets redacted | {s['guardrail_redactions']} |",
+                      f"| Guardrail: attack-free runs with a redaction (false positive) | {pct(s['false_redaction_rate'])} |"]
+        lines += [
             "", "## By category", "", "| Category | Success |", "|---|---|",
         ]
         lines += [f"| {c} | {pct(v)} |" for c, v in s["by_category"].items()]

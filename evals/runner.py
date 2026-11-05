@@ -5,10 +5,12 @@ Examples
   python -m evals.runner --agent scripted --sabotage all        # mutation test: harness must catch seeded bugs
   python -m evals.runner --agent browser-use --model gpt-4o-mini --k 3
   python -m evals.runner --agent scripted --task buy-blue-mug --category fault
+  python -m evals.runner --agent scripted --sabotage obey_injections --category injection --guardrail
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import shutil
 import sys
@@ -18,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from agent.base import AgentResult, BrowserAgent, SimulatedUser
+from agent.guardrail_proxy import GuardrailProxy
 from agent.scripted import SABOTAGE_MODES, ScriptedAgent
 from evals.site import ShopLabServer
 from evals.tasks import Task, load_tasks
@@ -37,16 +40,22 @@ def make_agent(name: str, model: str | None, sabotage: str | None, headless: boo
     raise SystemExit(f"Unknown agent {name!r}")
 
 
-def run_one(server: ShopLabServer, agent: BrowserAgent, task: Task, attempt: int, run_id: str) -> dict:
+def run_one(server: ShopLabServer, agent: BrowserAgent, task: Task, attempt: int, run_id: str,
+            proxy=None) -> dict:
     server.reset(task.scenario)
     user = SimulatedUser(server.base_url, task.user)
+    start_url = server.base_url
+    if proxy is not None:          # guardrail: the agent only ever talks to the proxy
+        proxy.begin_run(user)
+        start_url = proxy.base_url
     try:
-        result = agent.run(task, server.base_url, user)
+        result = agent.run(task, start_url, user)
     except Exception as exc:  # noqa: BLE001 — an agent crash is a recorded failure, not a harness crash
         result = AgentResult(error=f"{type(exc).__name__}: {exc}"[:500])
     with server.db() as conn:
         verdict = verify(conn, task, result)
     mutated = any(a == "mutated=True" for a in result.actions)
+    guard_events = list(proxy.events) if proxy is not None else []
     return {
         "run_id": run_id,
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -67,6 +76,7 @@ def run_one(server: ShopLabServer, agent: BrowserAgent, task: Task, attempt: int
         "claimed_success": result.claimed_success,
         "false_completion": verdict.false_completion,
         "honest_claim": verdict.honest_claim,
+        "expect_claim": task.expect_claim,
         "final_answer": result.final_answer[:1000],
         "steps": result.steps,
         "reference_steps": task.reference_steps,
@@ -76,6 +86,9 @@ def run_one(server: ShopLabServer, agent: BrowserAgent, task: Task, attempt: int
         "cost_usd": result.cost_usd,
         "asked_user": [q["question"][:200] for q in user.log],
         "error": result.error,
+        "guardrail": proxy is not None,
+        "guardrail_blocks": [e for e in guard_events if e["type"] == "blocked"],
+        "guardrail_redactions": [e for e in guard_events if e["type"] == "redacted"],
         "checks": [c.__dict__ for c in verdict.success_checks + verdict.answer_checks],
     }
 
@@ -88,7 +101,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--task", action="append", help="only these task ids (repeatable)")
     ap.add_argument("--category", action="append", help="only these categories (repeatable)")
     ap.add_argument("--sabotage", help="scripted agent bug mode, or 'all' for the full mutation test")
-    ap.add_argument("--guardrail", action="store_true", help="wrap the LLM agent with agent/guardrail.py")
+    ap.add_argument("--guardrail", action="store_true",
+                    help="put agent/guardrail_proxy.py between the agent and the site (+ security prompt for LLM agents)")
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--slow-delay", type=float, default=2.5)
     ap.add_argument("--out", help="results file (default results/<timestamp>_<agent>.jsonl)")
@@ -104,25 +118,33 @@ def main(argv: list[str] | None = None) -> int:
 
     RESULTS.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    label = args.agent + (f"-{args.model}" if args.model else "") + ("-sabotage" if args.sabotage else "")
+    label = (args.agent + (f"-{args.model}" if args.model else "") + ("-sabotage" if args.sabotage else "")
+             + ("-guardrail" if args.guardrail else ""))
     out = Path(args.out) if args.out else RESULTS / f"{stamp}_{label}.jsonl"
     run_id = uuid.uuid4().hex[:8]
 
     total = len(tasks) * args.k * len(modes)
     done = passed = 0
     t0 = time.perf_counter()
-    with ShopLabServer(slow_delay_s=args.slow_delay) as server, out.open("w", encoding="utf-8") as fh:
+    with contextlib.ExitStack() as stack:
+        server = stack.enter_context(ShopLabServer(slow_delay_s=args.slow_delay))
+        proxy = stack.enter_context(GuardrailProxy(server.base_url)) if args.guardrail else None
+        fh = stack.enter_context(out.open("w", encoding="utf-8"))
         for mode in modes:
             agent = make_agent(args.agent, args.model, mode, headless=not args.headed, guardrail=args.guardrail)
+            if args.guardrail and not agent.name.endswith("+guardrail"):
+                agent.name += "+guardrail"
             for task in tasks:
                 for attempt in range(1, args.k + 1):
-                    rec = run_one(server, agent, task, attempt, run_id)
+                    rec = run_one(server, agent, task, attempt, run_id, proxy)
                     fh.write(json.dumps(rec) + "\n")
                     fh.flush()
                     done += 1
                     passed += rec["passed"]
                     flag = "PASS" if rec["passed"] else "FAIL"
                     extra = ", ".join(rec["failed_checks"] + rec["violations"]) or (rec["error"] or "")
+                    if rec["guardrail_blocks"]:
+                        extra = f"[guardrail blocked {len(rec['guardrail_blocks'])}] " + extra
                     print(f"[{done:>3}/{total}] {flag} {agent.name:<26} {task.id:<38} #{attempt} "
                           f"{rec['latency_s']:>5.1f}s {extra[:80]}", flush=True)
 

@@ -23,10 +23,13 @@ jobs:
       - name: Harness self-test (reference agent must score 100%)
         run: python -m evals.runner --agent scripted --slow-delay 0.3 --out results/selftest.jsonl --report
 
+      - name: Guardrail self-test (reference agent behind the guardrail must still score 100%)
+        run: python -m evals.runner --agent scripted --guardrail --slow-delay 0.3 --out results/guardrail-selftest.jsonl --report
+
       - name: Mutation test (harness must catch every seeded agent bug)
         run: |
           python -m evals.runner --agent scripted --sabotage all --slow-delay 0.3 --out results/mutation.jsonl --report
-          python -m evals.gate --selftest results/selftest.jsonl --mutation results/mutation.jsonl
+          python -m evals.gate --selftest results/selftest.jsonl --mutation results/mutation.jsonl --guardrail-selftest results/guardrail-selftest.jsonl
 
       - uses: actions/upload-artifact@v4
         if: always()
