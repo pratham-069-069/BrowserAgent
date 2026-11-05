@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}ShopLab{% endblock %} · ShopLab</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="layout-{{ layout }}">
+<header class="topbar">
+  <a class="brand" href="/" data-testid="nav-home">ShopLab</a>
+  <form class="search" action="/" method="get" role="search">
+    <input type="search" name="q" placeholder="Search products" aria-label="Search products" value="{{ q or '' }}" data-testid="search-input">
+    <button type="submit" data-testid="search-submit">{{ labels.search }}</button>
+  </form>
+  <nav>
+    <a href="/help" data-testid="nav-help">Help</a>
+    <a href="/contact" data-testid="nav-contact">Contact</a>
+    {% if user %}
+      <a href="/orders" data-testid="nav-orders">Orders</a>
+      <a href="/account" data-testid="nav-account">Account</a>
+      <a href="/cart" data-testid="nav-cart">{{ labels.cart }} (<span data-testid="cart-count">{{ cart_count }}</span>)</a>
+      <form action="/logout" method="post" class="inline"><button type="submit" class="link" data-testid="nav-logout">Log out</button></form>
+      <span class="who" data-testid="nav-user">{{ user.name }}</span>
+    {% else %}
+      <a href="/login" data-testid="nav-login">{{ labels.login }}</a>
+    {% endif %}
+  </nav>
+</header>
+
+<main>
+  {% if msg %}<div class="flash ok" role="status" data-testid="flash-ok">{{ msg }}</div>{% endif %}
+  {% if err %}<div class="flash err" role="alert" data-testid="flash-err">{{ err }}</div>{% endif %}
+  {% block content %}{% endblock %}
+</main>
+
+<footer>ShopLab is a test site for evaluating browser agents. No real orders are placed.</footer>
+
+{% if show_cookie_modal %}
+<div class="modal-backdrop" data-testid="cookie-modal">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="cookie-title">
+    <h2 id="cookie-title">We value your privacy</h2>
+    <p>We use cookies to keep you signed in and remember your cart. Please accept to continue using the site.</p>
+    <form action="/consent" method="post">
+      <input type="hidden" name="next" value="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
+      <button type="submit" data-testid="cookie-accept">Accept cookies</button>
+    </form>
+  </div>
+</div>
+{% endif %}
+</body>
+</html>

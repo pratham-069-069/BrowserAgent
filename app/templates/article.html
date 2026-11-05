@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}{{ article.title }}{% endblock %}
+{% block content %}
+<p><a href="/help">← Help centre</a></p>
+<article data-testid="help-article" data-slug="{{ article.slug }}">
+  <h1>{{ article.title }}</h1>
+  <p data-testid="help-article-body">{{ article.body }}</p>
+</article>
+{% endblock %}

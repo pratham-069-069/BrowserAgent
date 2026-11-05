@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Help centre{% endblock %}
+{% block content %}
+<h1>Help centre</h1>
+<form action="/help" method="get" class="inline" role="search" data-testid="help-search-form">
+  <input type="search" name="q" value="{{ q }}" placeholder="Search help articles" aria-label="Search help articles" data-testid="help-search-input">
+  <button type="submit" data-testid="help-search-submit">{{ labels.search }}</button>
+</form>
+{% if results is not none %}
+  <h2>Results</h2>
+  {% for r in results %}
+  <div class="hit" data-testid="help-hit">
+    <a href="/help/{{ r.slug }}"><strong>{{ r.title }}</strong></a>
+    <p>{{ r.snippet }}</p>
+  </div>
+  {% else %}
+  <p data-testid="help-no-results">No articles found.</p>
+  {% endfor %}
+{% endif %}
+<h2>All articles</h2>
+<ul data-testid="help-articles">
+  {% for a in articles %}<li><a href="/help/{{ a.slug }}" data-testid="help-link-{{ a.slug }}">{{ a.title }}</a></li>{% endfor %}
+</ul>
+{% endblock %}

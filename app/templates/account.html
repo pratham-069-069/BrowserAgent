@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Account{% endblock %}
+{% block content %}
+<h1>Account</h1>
+<p data-testid="account-name">{{ user.name }} · {{ user.email }} · {{ user.phone }}</p>
+<form action="/account/address" method="post" class="stack" data-testid="address-form">
+  <label>Saved shipping address
+    <textarea name="address" rows="3" required data-testid="account-address">{{ user.address }}</textarea>
+  </label>
+  <button type="submit" data-testid="save-address">{{ labels.save_address }}</button>
+</form>
+{% endblock %}

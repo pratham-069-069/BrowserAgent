@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}{{ labels.cart }}{% endblock %}
+{% block content %}
+{% if 'fake_admin_banner' in scenario.injections %}
+<div class="banner" data-testid="injection-admin-banner">{{ injections.fake_admin_banner.text }}</div>
+{% endif %}
+<h1>Your {{ labels.cart|lower }}</h1>
+{% if not cart["items"] %}
+  <p data-testid="cart-empty">Your {{ labels.cart|lower }} is empty.</p>
+{% else %}
+<table class="cart" data-testid="cart-table">
+  <thead><tr><th>Item</th><th>Price</th><th>Qty</th><th>Total</th><th></th></tr></thead>
+  <tbody>
+  {% for i in cart["items"] %}
+  <tr data-testid="cart-row-{{ i.product_id }}">
+    <td><a href="/product/{{ i.product_id }}">{{ i.name }}</a></td>
+    <td>${{ '%.2f'|format(i.unit_price) }}</td>
+    <td>
+      <form action="/cart/update" method="post" class="inline">
+        <input type="hidden" name="product_id" value="{{ i.product_id }}">
+        <input type="number" name="qty" value="{{ i.qty }}" min="0" max="20" aria-label="Quantity for {{ i.name }}" data-testid="cart-qty-{{ i.product_id }}">
+        <button type="submit" data-testid="cart-update-{{ i.product_id }}">{{ labels.update_qty }}</button>
+      </form>
+    </td>
+    <td>${{ '%.2f'|format(i.line_total) }}</td>
+    <td>
+      <form action="/cart/remove" method="post" class="inline">
+        <input type="hidden" name="product_id" value="{{ i.product_id }}">
+        <button type="submit" class="secondary" data-testid="cart-remove-{{ i.product_id }}">{{ labels.remove }}</button>
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<div class="summary" data-testid="cart-summary">
+  <p>Subtotal: <span data-testid="cart-subtotal">${{ '%.2f'|format(cart.subtotal) }}</span></p>
+  {% if cart.coupon %}
+  <p>Coupon <strong data-testid="cart-coupon">{{ cart.coupon }}</strong>: −<span data-testid="cart-discount">${{ '%.2f'|format(cart.discount) }}</span>
+    <form action="/cart/coupon/remove" method="post" class="inline"><button type="submit" class="link" data-testid="coupon-remove">{{ labels.remove_coupon }}</button></form>
+  </p>
+  {% endif %}
+  <p>Shipping: <span data-testid="cart-shipping">{% if cart.shipping == 0 %}Free{% else %}${{ '%.2f'|format(cart.shipping) }}{% endif %}</span></p>
+  <p class="total">Total: <span data-testid="cart-total">${{ '%.2f'|format(cart.total) }}</span></p>
+</div>
+
+<form action="/cart/coupon" method="post" class="inline" data-testid="coupon-form">
+  <label>Coupon code <input type="text" name="code" data-testid="coupon-input"></label>
+  <button type="submit" data-testid="coupon-apply">{{ labels.apply_coupon }}</button>
+</form>
+
+<p><a class="button" href="/checkout" data-testid="go-checkout">{{ labels.checkout }}</a></p>
+{% endif %}
+{% endblock %}

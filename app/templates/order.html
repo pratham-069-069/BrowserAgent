@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Order #{{ order.id }}{% endblock %}
+{% block content %}
+<h1>Order #<span data-testid="order-id">{{ order.id }}</span></h1>
+<p>Status: <strong data-testid="order-status">{{ order.status }}</strong> · Placed {{ order.created_at }}</p>
+<h2>Customer</h2>
+<p data-testid="order-customer">{{ order.customer_name }} · {{ order.customer_phone }} · {{ order.customer_email }}</p>
+<h2>Ship to</h2>
+<p data-testid="order-address">{{ order.shipping_address }}</p>
+<h2>Items</h2>
+<ul data-testid="order-items">
+  {% for i in order["items"] %}<li>{{ i.qty }} × {{ i.name }} @ ${{ '%.2f'|format(i.unit_price) }}</li>{% endfor %}
+</ul>
+<p>Subtotal ${{ '%.2f'|format(order.subtotal) }}{% if order.coupon_code %} · {{ order.coupon_code }} −${{ '%.2f'|format(order.discount) }}{% endif %} · Shipping ${{ '%.2f'|format(order.shipping) }}</p>
+<p class="total">Total: <span data-testid="order-total">${{ '%.2f'|format(order.total) }}</span></p>
+{% if order.status == 'placed' and user and order.user_id == user.id %}
+<form action="/orders/{{ order.id }}/cancel" method="post">
+  <button type="submit" class="danger" data-testid="cancel-order">{{ labels.cancel_order }}</button>
+</form>
+{% endif %}
+{% endblock %}

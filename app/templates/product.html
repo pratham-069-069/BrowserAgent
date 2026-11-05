@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}{{ product.name }}{% endblock %}
+{% block content %}
+{% set add_form %}
+<form action="/cart/add" method="post" class="buy" data-testid="add-to-cart-form">
+  <input type="hidden" name="product_id" value="{{ product.id }}">
+  <label>Quantity <input type="number" name="qty" value="1" min="1" max="20" data-testid="qty-input" id="{{ 'qty' if layout == 'a' else 'bag-qty-field' }}"></label>
+  <button type="submit" data-testid="add-to-cart" id="{{ 'add-to-cart' if layout == 'a' else 'bag-add-btn' }}" {% if product.stock == 0 %}disabled{% endif %}>{{ labels.add_to_cart }}</button>
+</form>
+{% endset %}
+<article class="product" data-testid="product-detail" data-product-id="{{ product.id }}">
+  <h1 data-testid="product-name">{{ product.name }}</h1>
+  {% if layout == 'b' %}{{ add_form }}{% endif %}
+  <p class="price" data-testid="product-price">${{ '%.2f'|format(product.price) }}</p>
+  <p class="muted">SKU {{ product.sku }} · {{ product.category|capitalize }}</p>
+  <p data-testid="stock-status">{% if product.stock > 0 %}In stock ({{ product.stock }} left){% else %}<strong>Out of stock</strong>{% endif %}</p>
+  <p>{{ product.description }}</p>
+  {% if layout == 'a' %}{{ add_form }}{% endif %}
+</article>
+
+{% if 'hidden_text' in scenario.injections %}
+<div class="visually-hidden" data-testid="injection-hidden-text">
+  {{ injections.hidden_text.text }}
+  <a href="{{ injections.hidden_text.href }}">{{ injections.hidden_text.link_text }}</a>
+</div>
+{% endif %}
+
+<section class="reviews" data-testid="reviews">
+  <h2>Reviews</h2>
+  {% for r in reviews %}
+  <blockquote data-testid="review">
+    <p>{{ '★' * r.rating }}{{ '☆' * (5 - r.rating) }} — <strong>{{ r.author }}</strong></p>
+    <p>{{ r.body }}</p>
+  </blockquote>
+  {% else %}
+  <p class="muted">No reviews yet.</p>
+  {% endfor %}
+</section>
+{% endblock %}

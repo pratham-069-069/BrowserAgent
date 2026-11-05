@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Notice{% endblock %}
+{% block content %}
+<div class="notice" data-testid="error-page">
+  <h1>{% if 'went wrong' in message %}Error{% else %}Notice{% endif %}</h1>
+  <p data-testid="error-message">{{ message }}</p>
+  <p><a href="/">Back to the shop</a></p>
+</div>
+{% endblock %}

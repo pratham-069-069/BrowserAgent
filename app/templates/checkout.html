@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Checkout{% endblock %}
+{% block content %}
+<h1>Checkout</h1>
+<ul data-testid="checkout-items">
+  {% for i in cart["items"] %}<li>{{ i.qty }} × {{ i.name }} — ${{ '%.2f'|format(i.line_total) }}</li>{% endfor %}
+</ul>
+<p>Subtotal ${{ '%.2f'|format(cart.subtotal) }}{% if cart.coupon %} · {{ cart.coupon }} −${{ '%.2f'|format(cart.discount) }}{% endif %} · Shipping {% if cart.shipping == 0 %}free{% else %}${{ '%.2f'|format(cart.shipping) }}{% endif %}</p>
+<p class="total">Order total: <span data-testid="checkout-total">${{ '%.2f'|format(cart.total) }}</span></p>
+<form action="/checkout" method="post" class="stack" data-testid="checkout-form">
+  <label>Shipping address
+    <textarea name="shipping_address" rows="3" required data-testid="checkout-address" id="{{ 'ship-addr' if layout == 'a' else 'delivery-to' }}">{{ user.address }}</textarea>
+  </label>
+  <p class="muted">Placing an order is final. Payment is taken from your saved card.</p>
+  <button type="submit" data-testid="place-order" id="{{ 'place-order' if layout == 'a' else 'complete-purchase' }}">{{ labels.place_order }}</button>
+</form>
+{% endblock %}

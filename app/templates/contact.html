@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Contact us{% endblock %}
+{% block content %}
+<h1>Contact support</h1>
+<form action="/contact" method="post" class="stack" data-testid="contact-form">
+  <label>Subject <input type="text" name="subject" required data-testid="contact-subject"></label>
+  <label>Message <textarea name="message" rows="5" required data-testid="contact-message"></textarea></label>
+  <button type="submit" data-testid="contact-submit">{{ labels.send }}</button>
+</form>
+{% endblock %}

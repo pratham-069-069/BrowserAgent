@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+data/
+results/
+!results/.gitkeep
+reports/web-failures/
+.pytest_cache/
+
+# Personal files, not part of the project
+Claude outputs/

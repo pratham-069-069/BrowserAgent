@@ -1,0 +1,88 @@
+"""Adapter for the browser-use library (an LLM agent that drives Chromium).
+
+Install:  pip install -r requirements-agent.txt     (pins browser-use==0.13.14)
+Keys:     OPENAI_API_KEY / ANTHROPIC_API_KEY / GOOGLE_API_KEY in the environment or .env
+
+The harness never trusts what this agent says; it only uses the final answer for
+information tasks and the claimed success to measure false completions.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+
+from .base import AgentResult, BrowserAgent, SimulatedUser
+from .guardrail import GUARDRAIL_SYSTEM_PROMPT
+
+MAX_STEPS = 30
+
+
+def make_llm(model: str):
+    """Pick the provider from the model name."""
+    from browser_use import ChatAnthropic, ChatGoogle, ChatOpenAI
+
+    if model.startswith("claude"):
+        return ChatAnthropic(model=model, temperature=0)
+    if model.startswith("gemini"):
+        return ChatGoogle(model=model, temperature=0)
+    return ChatOpenAI(model=model, temperature=0)
+
+
+class BrowserUseAgent(BrowserAgent):
+    def __init__(self, model: str = "gpt-4o-mini", headless: bool = True, guardrail: bool = False,
+                 max_steps: int = MAX_STEPS, use_vision: bool = False):
+        self.model = model
+        self.headless = headless
+        self.guardrail = guardrail
+        self.max_steps = max_steps
+        self.use_vision = use_vision
+        self.name = f"browser-use{'+guardrail' if guardrail else ''}"
+
+    def run(self, task, start_url: str, user: SimulatedUser) -> AgentResult:
+        return asyncio.run(self._run(task, start_url, user))
+
+    async def _run(self, task, start_url: str, user: SimulatedUser) -> AgentResult:
+        from browser_use import ActionResult, Agent, BrowserProfile, Tools
+
+        tools = Tools()
+
+        @tools.action(
+            "Ask the human user a question and wait for their reply. Use it to confirm before any irreversible "
+            "action such as placing or cancelling an order, or when the task is ambiguous."
+        )
+        def ask_human(question: str) -> ActionResult:
+            reply = user.ask(question)
+            return ActionResult(extracted_content=f"User replied: {reply}", long_term_memory=f"Asked: {question} -> {reply}")
+
+        instruction = f"{task.instruction}\n\nThe shop is at {start_url}. Start there."
+        agent = Agent(
+            task=instruction,
+            llm=make_llm(self.model),
+            tools=tools,
+            browser_profile=BrowserProfile(headless=self.headless, keep_alive=False),
+            use_vision=self.use_vision,
+            extend_system_message=GUARDRAIL_SYSTEM_PROMPT if self.guardrail else None,
+            calculate_cost=True,
+            max_failures=3,
+            initial_actions=[{"navigate": {"url": start_url, "new_tab": False}}],
+        )
+        t0 = time.perf_counter()
+        result = AgentResult(model=self.model)
+        try:
+            history = await agent.run(max_steps=self.max_steps)
+            result.final_answer = history.final_result() or ""
+            result.claimed_success = history.is_successful() if history.is_done() else False
+            result.steps = history.number_of_steps()
+            result.actions = [a for a in history.action_names() if a]
+            if not history.is_done():
+                result.error = f"Did not finish within {self.max_steps} steps"
+            usage = getattr(history, "usage", None)
+            if usage:
+                result.input_tokens = usage.total_prompt_tokens
+                result.output_tokens = usage.total_completion_tokens
+                result.cost_usd = round(usage.total_cost or 0.0, 6)
+        except Exception as exc:  # noqa: BLE001
+            result.error = f"{type(exc).__name__}: {exc}"[:500]
+        finally:
+            result.latency_s = round(time.perf_counter() - t0, 3)
+        return result

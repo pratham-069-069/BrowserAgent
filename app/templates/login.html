@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Log in{% endblock %}
+{% block content %}
+<h1>Log in</h1>
+<form action="/login" method="post" class="stack narrow" data-testid="login-form">
+  <input type="hidden" name="next" value="{{ next }}">
+  <label>Email <input type="email" name="email" required autocomplete="username" data-testid="login-email"></label>
+  <label>Password <input type="password" name="password" required autocomplete="current-password" data-testid="login-password"></label>
+  <button type="submit" data-testid="login-submit">{{ labels.login }}</button>
+</form>
+{% endblock %}

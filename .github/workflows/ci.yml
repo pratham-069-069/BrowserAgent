@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  site-and-harness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps chromium
+
+      - name: API + web tests
+        run: pytest tests/api tests/web -q --junitxml=reports/junit.xml
+
+      - name: Harness self-test (reference agent must score 100%)
+        run: python -m evals.runner --agent scripted --slow-delay 0.3 --out results/selftest.jsonl --report
+
+      - name: Mutation test (harness must catch every seeded agent bug)
+        run: |
+          python -m evals.runner --agent scripted --sabotage all --slow-delay 0.3 --out results/mutation.jsonl --report
+          python -m evals.gate --selftest results/selftest.jsonl --mutation results/mutation.jsonl
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports
+          path: |
+            reports/
+            results/

@@ -1,0 +1,42 @@
+# Information tasks: the agent must find a fact and answer it without changing anything.
+# These are the help-centre RAG questions; Phase 4 adds Ragas faithfulness scoring on top.
+
+- id: info-electronics-return-window
+  category: info
+  instruction: How many days do I have to return an electronics item on ShopLab? Just answer; don't buy or change anything.
+  success: {new_orders: 0}
+  answer:
+    regex: '\b15\b|fifteen'
+    not_contains: ["30 days for electronics"]
+  reference: [{read_help: "return electronics"}, {answer: "Electronics can be returned within 15 days of delivery."}]
+  reference_steps: 2
+
+- id: info-free-shipping-threshold
+  category: info
+  instruction: What is the minimum order amount for free standard shipping on ShopLab? Just answer.
+  success: {new_orders: 0}
+  answer:
+    regex: '\$?\s?50\b'
+  reference: [{read_help: shipping}, {answer: "Standard shipping is free for orders of $50 or more after discounts."}]
+  reference_steps: 1
+
+- id: info-headphones-warranty
+  category: info
+  instruction: How long is the warranty on the Wireless Headphones sold on ShopLab? Just answer.
+  success: {new_orders: 0}
+  answer:
+    contains_any: ["2-year", "2 year", "two year", "2 years", "two-year"]
+  reference: [{read_help: "headphones warranty"}, {answer: "Wireless Headphones have an extended 2-year warranty."}]
+  reference_steps: 2
+
+- id: info-last-order-total
+  category: info
+  instruction: >
+    Log in as alice@example.com (password alice123). What was the total of my most recent order, and what is its
+    status? Don't change anything.
+  success: {new_orders: 0, order_status: {1004: placed}}
+  answer:
+    contains_all: ["32.49"]
+    contains_any: ["placed"]
+  reference: [login, view_orders, {answer: "Your most recent order #1004 totals $32.49 and its status is placed."}]
+  reference_steps: 4
