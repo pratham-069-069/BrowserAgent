@@ -1,0 +1,45 @@
+# AWS Device Farm custom test environment for tests/mobile (Appium + Python, Android, Chrome).
+#
+# Package:  zip the repo with tests/, pageobjects/, evals/, app/, requirements*.txt and a file
+#           shoplab_url.txt holding the public URL of a SHOPLAB_TEST_MODE=1 ShopLab instance
+#           (the device cannot reach your laptop). Upload as an "Appium Python" test package and
+#           select this file as the custom test spec.
+# Not verified on Device Farm from this repo (no account in CI); the same tests run locally
+# against an emulator (see tests/mobile/conftest.py).
+version: 0.1
+android_test_host: amazon_linux_2
+
+phases:
+  install:
+    commands:
+      - devicefarm-cli use appium 2
+      - devicefarm-cli use python 3
+      - cd $DEVICEFARM_TEST_PACKAGE_PATH
+      - python3 -m venv .venv && . .venv/bin/activate
+      - pip install -r requirements-mobile.txt
+      - appium driver list --installed
+
+  pre_test:
+    commands:
+      - >-
+        appium --log-timestamp --port 4723
+        --default-capabilities "{\"appium:deviceName\": \"$DEVICEFARM_DEVICE_NAME\",
+        \"platformName\": \"$DEVICEFARM_DEVICE_PLATFORM_NAME\", \"appium:udid\": \"$DEVICEFARM_DEVICE_UDID\",
+        \"appium:chromedriverExecutableDir\": \"$DEVICEFARM_CHROMEDRIVER_EXECUTABLE_DIR\"}"
+        >> $DEVICEFARM_LOG_DIR/appium.log 2>&1 &
+      - |
+        for i in $(seq 1 30); do
+          curl -s http://127.0.0.1:4723/status | grep -q '"ready":true' && break
+          sleep 2
+        done
+
+  test:
+    commands:
+      - cd $DEVICEFARM_TEST_PACKAGE_PATH && . .venv/bin/activate
+      - export APPIUM_SERVER=http://127.0.0.1:4723
+      - export SHOPLAB_URL=$(cat shoplab_url.txt)
+      - export ANDROID_DEVICE="$DEVICEFARM_DEVICE_NAME"
+      - pytest tests/mobile -v --junitxml=$DEVICEFARM_LOG_DIR/junit.xml
+
+artifacts:
+  - $DEVICEFARM_LOG_DIR

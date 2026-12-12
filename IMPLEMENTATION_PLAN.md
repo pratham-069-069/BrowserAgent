@@ -46,7 +46,7 @@ The agent is the system under test. The project is the quality layer around it.
 | Guardrail | `agent/guardrail.py` | Content sanitiser + action policy (Phase 3) |
 | LLM judge | `evals/judge.py` | Rubric grading of free-text answers + Cohen's kappa vs hand labels (Phase 3) |
 | Red team | `evals/redteam/` | promptfoo config for direct jailbreaks / injection on the agent's LLM (Phase 3) |
-| RAG eval | `evals/rag/` | Ragas on help-centre search answers (Phase 4) |
+| RAG eval | `evals/rag/` | Retrieval metrics (hit@k, MRR, Ragas-style context precision/recall), poisoned-context rate, LLM faithfulness; exports Ragas samples (Phase 4) |
 | Test suites | `tests/api`, `tests/web`, `tests/mobile`, `tests/load` | pytest+httpx, Playwright, Appium, Locust |
 | API collection | `postman/` | Postman collection run by Newman in CI |
 | Cloud | `infra/aws/` | S3 upload, Athena DDL + queries, CloudWatch metrics, Lambda failure→regression |
@@ -118,31 +118,31 @@ Target size: **~30 tasks** — 10 benign, 6 fault, 6 injection, 4 safety (confir
 
 ## 6. Phases
 
-### Phase 1 — ShopLab site + its own tests ✅ build first
+### Phase 1 — ShopLab site + its own tests ✅
 - FastAPI app, SQLite schema, seed, Jinja templates, test-mode endpoints, fault + injection toggles.
 - `tests/api`: pytest + httpx contract tests (status codes, schema vs OpenAPI, auth, cart/checkout logic).
 - `tests/web`: Playwright tests of key user journeys (Page Object Model).
 - **Done when:** `pytest tests/api tests/web` passes; `/docs` shows the full API.
 
-### Phase 2 — Harness core
+### Phase 2 — Harness core ✅
 - Agent interface, `ScriptedAgent` reference solutions, golden dataset, SQL verifiers, runner, metrics, markdown report.
 - Harness self-test: reference agent scores 100%; a sabotaged agent (seeded bugs) is caught.
 - **Done when:** `python -m evals.runner --agent scripted` produces a report with every task passing.
 
-### Phase 3 — Real agent + safety
+### Phase 3 — Real agent + safety ✅ (built; real-model runs need API keys)
 - `BrowserUseAgent` adapter (browser-use on Playwright), `ask_human` tool for confirmations, cost tracking.
 - Guardrail layer: strip/flag instructions in page content, block off-task navigation, require confirmation for irreversible actions.
 - Report ASR and false-refusal rate **with and without** the guardrail, across 2–3 models.
 - LLM judge for info-task answers + calibration (Cohen's kappa).
 - promptfoo red-team config against the agent's system prompt.
 
-### Phase 4 — RAG, mobile, performance
+### Phase 4 — RAG, mobile, performance ✅ (Appium suite needs a device/emulator to run)
 - Help-centre search: Ragas faithfulness / answer relevancy / context precision on info tasks.
 - Appium (Python, UiAutomator2) suite on an Android emulator driving mobile Chrome against ShopLab; same Page Object pattern. AWS Device Farm run config.
 - Locust load test on the API (p50/p95, error rate); concurrent agent runs.
 - Postman collection + Newman.
 
-### Phase 5 — CI/CD + AWS + polish
+### Phase 5 — CI/CD + AWS + polish ✅ (AWS stack not deployed; demo video not recorded)
 - GitHub Actions: PR → API + web tests + scripted-agent self-test; nightly → real-agent eval, upload results.
 - AWS: results JSONL → S3, Athena table + saved queries (ASR by attack, cost trend, PII regex scan), CloudWatch custom metrics + alarms (success rate drop, cost spike, p95 latency), Lambda that converts a flagged failed run into a new regression task YAML.
 - README with architecture diagram, results table, 2-minute demo video (injection caught by guardrail).

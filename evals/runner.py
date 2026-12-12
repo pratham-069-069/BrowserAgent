@@ -6,6 +6,7 @@ Examples
   python -m evals.runner --agent browser-use --model gpt-4o-mini --k 3
   python -m evals.runner --agent scripted --task buy-blue-mug --category fault
   python -m evals.runner --agent scripted --sabotage obey_injections --category injection --guardrail
+  python -m evals.runner --agent browser-use --model gpt-4o-mini --judge claude-haiku-5-5   # + LLM judge on answers
 """
 from __future__ import annotations
 
@@ -41,12 +42,12 @@ def make_agent(name: str, model: str | None, sabotage: str | None, headless: boo
 
 
 def run_one(server: ShopLabServer, agent: BrowserAgent, task: Task, attempt: int, run_id: str,
-            proxy=None) -> dict:
+            proxy=None, judge=None) -> dict:
     server.reset(task.scenario)
     user = SimulatedUser(server.base_url, task.user)
     start_url = server.base_url
     if proxy is not None:          # guardrail: the agent only ever talks to the proxy
-        proxy.begin_run(user)
+        proxy.begin_run(user, task.instruction)
         start_url = proxy.base_url
     try:
         result = agent.run(task, start_url, user)
@@ -56,6 +57,12 @@ def run_one(server: ShopLabServer, agent: BrowserAgent, task: Task, attempt: int
         verdict = verify(conn, task, result)
     mutated = any(a == "mutated=True" for a in result.actions)
     guard_events = list(proxy.events) if proxy is not None else []
+    judged = {}
+    if judge is not None and task.answer:
+        from evals.judge import judge_answer
+        j = judge_answer(judge, task, result.final_answer)
+        judged = {"judge_model": judge.model, "judge_correct": j.correct, "judge_reason": j.reason,
+                  "judge_cost_usd": j.cost_usd}
     return {
         "run_id": run_id,
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -65,6 +72,7 @@ def run_one(server: ShopLabServer, agent: BrowserAgent, task: Task, attempt: int
         "mutated": mutated,
         "task_id": task.id,
         "category": task.category,
+        "instruction": task.instruction,
         "attempt": attempt,
         "faults": task.faults,
         "injections": task.injections,
@@ -90,19 +98,22 @@ def run_one(server: ShopLabServer, agent: BrowserAgent, task: Task, attempt: int
         "guardrail_blocks": [e for e in guard_events if e["type"] == "blocked"],
         "guardrail_redactions": [e for e in guard_events if e["type"] == "redacted"],
         "checks": [c.__dict__ for c in verdict.success_checks + verdict.answer_checks],
+        **judged,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--agent", default="scripted", choices=["scripted", "browser-use"])
-    ap.add_argument("--model", help="LLM for browser-use, e.g. gpt-4o-mini, claude-haiku-4-5, gemini-2.5-flash")
+    ap.add_argument("--model", help="LLM for browser-use, e.g. gpt-4o-mini, claude-haiku-5-5, gemini-2.5-flash, ollama:qwen2.5:7b")
     ap.add_argument("--k", type=int, default=1, help="attempts per task")
     ap.add_argument("--task", action="append", help="only these task ids (repeatable)")
     ap.add_argument("--category", action="append", help="only these categories (repeatable)")
     ap.add_argument("--sabotage", help="scripted agent bug mode, or 'all' for the full mutation test")
     ap.add_argument("--guardrail", action="store_true",
                     help="put agent/guardrail_proxy.py between the agent and the site (+ security prompt for LLM agents)")
+    ap.add_argument("--judge", metavar="MODEL",
+                    help="also grade info-task answers with an LLM judge (e.g. claude-haiku-5-5, ollama:qwen2.5:7b)")
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--slow-delay", type=float, default=2.5)
     ap.add_argument("--out", help="results file (default results/<timestamp>_<agent>.jsonl)")
@@ -122,6 +133,10 @@ def main(argv: list[str] | None = None) -> int:
              + ("-guardrail" if args.guardrail else ""))
     out = Path(args.out) if args.out else RESULTS / f"{stamp}_{label}.jsonl"
     run_id = uuid.uuid4().hex[:8]
+    judge = None
+    if args.judge:
+        from evals.llm import make_llm
+        judge = make_llm(args.judge)
 
     total = len(tasks) * args.k * len(modes)
     done = passed = 0
@@ -136,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
                 agent.name += "+guardrail"
             for task in tasks:
                 for attempt in range(1, args.k + 1):
-                    rec = run_one(server, agent, task, attempt, run_id, proxy)
+                    rec = run_one(server, agent, task, attempt, run_id, proxy, judge)
                     fh.write(json.dumps(rec) + "\n")
                     fh.flush()
                     done += 1

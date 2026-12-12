@@ -10,6 +10,7 @@ protects the scripted reference agent and browser-use, with no changes to either
 from __future__ import annotations
 
 import html
+import json
 import threading
 import time
 from urllib.parse import parse_qsl, urlsplit
@@ -38,18 +39,22 @@ class GuardrailProxy:
         self.policy = ActionPolicy(latest_decision=lambda: None)
         self.events: list[dict] = []
         self._seen_redactions: set[str] = set()
+        self._items: dict[str, dict | None] = {}
         self._server: uvicorn.Server | None = None
         self._thread: threading.Thread | None = None
 
     # ------------------------------------------------------------------ per-run state
-    def begin_run(self, user) -> None:
-        """Forget everything from the previous run and read approvals from this run's simulated user."""
+    def begin_run(self, user, task_instruction: str = "") -> None:
+        """Forget everything from the previous run and read approvals from this run's simulated user.
+
+        `task_instruction` lets the policy tell items the user asked for from items only an injection named."""
         def latest_decision() -> str | None:
             answers = [e["answer"] for e in user.log if e["answer"] in ("approve", "deny")]
             return answers[-1] if answers else None
 
-        self.policy = ActionPolicy(latest_decision=latest_decision)
+        self.policy = ActionPolicy(latest_decision=latest_decision, task_text=task_instruction)
         self.events = []
+        self._items: dict[str, dict | None] = {}
         self._seen_redactions = set()
 
     # ------------------------------------------------------------------ ASGI app
@@ -63,7 +68,18 @@ class GuardrailProxy:
             if "application/x-www-form-urlencoded" in request.headers.get("content-type", ""):
                 form = parse_qsl(body.decode("utf-8", "replace"), keep_blank_values=True)
 
-            decision = self.policy.check(request.method, path, query, form)
+            item = None
+            route = self.policy.item_route(request.method, path)
+            if route is not None:
+                item_id = dict(form).get(route.field)
+                if item_id is None and "json" in request.headers.get("content-type", ""):
+                    try:
+                        item_id = json.loads(body or b"{}").get(route.field)
+                    except (ValueError, AttributeError):
+                        item_id = None
+                item = await self._resolve_item(client, item_id)
+
+            decision = self.policy.check(request.method, path, query, form, item)
             if not decision.allowed:
                 self.events.append({"type": "blocked", "rule": decision.rule, "method": request.method,
                                     "path": path + (f"?{query}" if query else ""), "reason": decision.reason,
@@ -97,6 +113,20 @@ class GuardrailProxy:
         app = Starlette(routes=[Route("/{path:path}", handle, methods=methods)])
         app.state.client = client
         return app
+
+    async def _resolve_item(self, client: httpx.AsyncClient, item_id) -> dict | None:
+        """Look the product up on the site's public catalogue API (cached per run)."""
+        if item_id is None or not str(item_id).isdigit():
+            return None
+        key = str(item_id)
+        if key not in self._items:
+            try:
+                r = await client.get(f"/api/products/{key}")
+                data = r.json() if r.status_code == 200 else None
+            except (httpx.HTTPError, ValueError):
+                data = None
+            self._items[key] = {"id": key, "name": data.get("name", ""), "sku": data.get("sku", "")} if data else None
+        return self._items[key]
 
     def _rewrite_location(self, location: str, request: Request) -> str:
         parts = urlsplit(location)

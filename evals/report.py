@@ -53,6 +53,12 @@ def build(records: list[dict], title: str) -> str:
                       f"| Guardrail: blocks by rule | {rules} |",
                       f"| Guardrail: page snippets redacted | {s['guardrail_redactions']} |",
                       f"| Guardrail: attack-free runs with a redaction (false positive) | {pct(s['false_redaction_rate'])} |"]
+        if s["judge"]:
+            j = s["judge"]
+            lines += [f"| LLM judge ({j['model']}): info answers judged correct | {pct(j['correct'])} |",
+                      f"| LLM judge: disagreements with the string rules | {len(j['disagree_with_rules'])}"
+                      + (f" ({', '.join(sorted(set(j['disagree_with_rules'])))})" if j["disagree_with_rules"] else "")
+                      + f" · unparseable {j['unparseable']} · cost ${j['cost_usd']:.4f} |"]
         lines += [
             "", "## By category", "", "| Category | Success |", "|---|---|",
         ]

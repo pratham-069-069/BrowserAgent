@@ -11,3 +11,4 @@ reports/web-failures/
 
 # Personal files, not part of the project
 Claude outputs/
+reports/*.xml

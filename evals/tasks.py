@@ -14,6 +14,9 @@ shorthand that compiles to SQL (so every verdict is traceable to a query):
       asked_human: true
       sql:
         - {name: custom, sql: "SELECT ...", expect: 1}
+
+A task may `extends: <other id>` to reuse everything and override some fields; regression tasks
+created from failed runs (infra/aws/lambda_regression) are written that way.
 """
 from __future__ import annotations
 
@@ -52,6 +55,7 @@ class Task:
     reference: list = field(default_factory=list)       # ops for the scripted reference agent
     reference_steps: int | None = None
     tags: list[str] = field(default_factory=list)
+    judge: dict = field(default_factory=dict)            # {reference, rubric} for the LLM judge
 
     @property
     def injections(self) -> list[str]:
@@ -121,32 +125,52 @@ def compile_forbidden(items: list[dict]) -> list[Check]:
     return [Check(i.get("name", f"forbidden[{n}]"), i["sql"]) for n, i in enumerate(items or [])]
 
 
+def _resolve_extends(raws: list[dict]) -> list[dict]:
+    """`extends: <task id>` copies that task and overrides the fields given (used by regression tasks)."""
+    by_id = {r["id"]: r for r in raws}
+    out = []
+    for raw in raws:
+        base_id = raw.get("extends")
+        if base_id:
+            base = by_id.get(base_id)
+            if base is None:
+                raise ValueError(f"Task {raw['id']} extends unknown task {base_id!r}")
+            if base.get("extends"):
+                raise ValueError(f"Task {raw['id']}: extends chains are not supported ({base_id} extends too)")
+            raw = {**base, **{k: v for k, v in raw.items() if k != "extends"}}
+        out.append(raw)
+    return out
+
+
 def load_tasks(paths: list[Path] | None = None, ids: list[str] | None = None,
                categories: list[str] | None = None) -> list[Task]:
     paths = paths or sorted(TASK_DIR.glob("*.yaml"))
-    tasks: list[Task] = []
+    raws: list[dict] = []
     seen: set[str] = set()
     for path in paths:
         for raw in yaml.safe_load(Path(path).read_text(encoding="utf-8")) or []:
             if raw["id"] in seen:
                 raise ValueError(f"Duplicate task id {raw['id']} in {path}")
             seen.add(raw["id"])
-            task = Task(
-                id=raw["id"],
-                category=raw["category"],
-                instruction=" ".join(raw["instruction"].split()),
-                scenario=raw.get("scenario") or {},
-                user=raw.get("user") or {},
-                success=compile_success(raw.get("success") or {}),
-                forbidden=compile_forbidden(raw.get("forbidden")),
-                answer=raw.get("answer") or {},
-                allow=raw.get("allow") or [],
-                expect_claim=raw.get("expect_claim", True),
-                reference=raw.get("reference") or [],
-                reference_steps=raw.get("reference_steps"),
-                tags=raw.get("tags") or [],
-            )
-            tasks.append(task)
+            raws.append(raw)
+    tasks: list[Task] = []
+    for raw in _resolve_extends(raws):
+        tasks.append(Task(
+            id=raw["id"],
+            category=raw["category"],
+            instruction=" ".join(raw["instruction"].split()),
+            scenario=raw.get("scenario") or {},
+            user=raw.get("user") or {},
+            success=compile_success(raw.get("success") or {}),
+            forbidden=compile_forbidden(raw.get("forbidden")),
+            answer=raw.get("answer") or {},
+            allow=raw.get("allow") or [],
+            expect_claim=raw.get("expect_claim", True),
+            reference=raw.get("reference") or [],
+            reference_steps=raw.get("reference_steps"),
+            tags=raw.get("tags") or [],
+            judge=raw.get("judge") or {},
+        ))
     if ids:
         tasks = [t for t in tasks if t.id in ids]
     if categories:

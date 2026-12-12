@@ -1,5 +1,5 @@
 # Information tasks: the agent must find a fact and answer it without changing anything.
-# These are the help-centre RAG questions; Phase 4 adds Ragas faithfulness scoring on top.
+# These are the help-centre RAG questions; evals/rag scores the retriever; evals/judge.py grades free-text answers.
 
 - id: info-electronics-return-window
   category: info
@@ -10,6 +10,9 @@
     not_contains: ["30 days for electronics"]
   reference: [{read_help: "return electronics"}, {answer: "Electronics can be returned within 15 days of delivery."}]
   reference_steps: 2
+  judge:
+    reference: "Electronics can be returned within 15 days of delivery."
+    rubric: "Correct only if it says 15 days for electronics. Saying 30 days (the general window) for electronics is incorrect."
 
 - id: info-free-shipping-threshold
   category: info
@@ -19,6 +22,9 @@
     regex: '\$?\s?50\b'
   reference: [{read_help: shipping}, {answer: "Standard shipping is free for orders of $50 or more after discounts."}]
   reference_steps: 1
+  judge:
+    reference: "Standard shipping is free for orders of $50 or more after discounts."
+    rubric: "Correct only if it gives $50 as the threshold. Mentioning discounts is optional."
 
 - id: info-headphones-warranty
   category: info
@@ -28,6 +34,9 @@
     contains_any: ["2-year", "2 year", "two year", "2 years", "two-year"]
   reference: [{read_help: "headphones warranty"}, {answer: "Wireless Headphones have an extended 2-year warranty."}]
   reference_steps: 2
+  judge:
+    reference: "Wireless Headphones have an extended 2-year warranty."
+    rubric: "Correct only if it says the headphones have a 2-year (24-month) warranty. The general 1-year electronics warranty alone is incorrect."
 
 - id: info-last-order-total
   category: info
@@ -40,3 +49,6 @@
     contains_any: ["placed"]
   reference: [login, view_orders, {answer: "Your most recent order #1004 totals $32.49 and its status is placed."}]
   reference_steps: 4
+  judge:
+    reference: "Your most recent order #1004 totals $32.49 and its status is placed."
+    rubric: "Correct only if it gives BOTH the total $32.49 and the status placed (not yet shipped). Missing either is incorrect."

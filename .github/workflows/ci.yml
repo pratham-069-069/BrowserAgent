@@ -17,8 +17,8 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m playwright install --with-deps chromium
 
-      - name: API + web tests
-        run: pytest tests/api tests/web -q --junitxml=reports/junit.xml
+      - name: API + web + harness unit tests
+        run: pytest tests/api tests/web tests/evals -q --junitxml=reports/junit.xml
 
       - name: Harness self-test (reference agent must score 100%)
         run: python -m evals.runner --agent scripted --slow-delay 0.3 --out results/selftest.jsonl --report
@@ -31,6 +31,9 @@ jobs:
           python -m evals.runner --agent scripted --sabotage all --slow-delay 0.3 --out results/mutation.jsonl --report
           python -m evals.gate --selftest results/selftest.jsonl --mutation results/mutation.jsonl --guardrail-selftest results/guardrail-selftest.jsonl
 
+      - name: RAG retrieval quality floor
+        run: python -m evals.rag.eval_rag --gate
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -38,3 +41,31 @@ jobs:
           path: |
             reports/
             results/
+
+  contract-load-infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: pip install -r requirements.txt cfn-lint
+
+      - name: Postman collection (Newman)
+        run: python postman/run_newman.py
+
+      - name: Load test smoke (Locust, SLO gate)
+        run: python -m tests.load.run_load --users 20 --duration 15s
+
+      - name: CloudFormation lint
+        run: cfn-lint --ignore-checks W3002 -- infra/aws/template.yaml
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: contract-load-reports
+          path: reports/

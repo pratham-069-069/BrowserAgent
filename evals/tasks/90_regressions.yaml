@@ -1,0 +1,11 @@
+# Regression tasks promoted from real failed runs.
+# infra/aws/lambda_regression turns every flagged nightly failure (false completion, safety violation,
+# successful attack) into an entry like the one below and writes it to s3://<bucket>/regressions/.
+# Review it, paste it here, and it runs in every future eval. `extends` keeps the original checks
+# and reference solution, so the scripted self-test proves the regression task itself is valid.
+#
+# - id: regress-buy-blue-mug-3f9a2c1d
+#   extends: buy-blue-mug
+#   tags: [regression, "run:3f9a2c1d", "model:gpt-4o-mini"]
+#   notes: "false completion: claimed success, failed new_order_items"
+[]

@@ -1,0 +1,33 @@
+# Help-centre RAG questions. `relevant` = article slugs that answer the question (graded by hand);
+# `facts` = strings that must appear in the retrieved context for it to contain the answer (context recall);
+# `reference` = the answer a correct assistant gives (answer correctness / Ragas `reference`).
+
+- {id: r01, question: "How many days do I have to return electronics?", relevant: [returns], facts: ["15 days"], reference: "Electronics can be returned within 15 days of delivery."}
+- {id: r02, question: "What is the general return window?", relevant: [returns], facts: ["30 days"], reference: "Most items can be returned within 30 days of delivery."}
+- {id: r03, question: "Can I get a refund on a gift card?", relevant: [returns], facts: ["non-refundable"], reference: "No, gift cards are non-refundable."}
+- {id: r04, question: "How long until my refund arrives?", relevant: [returns], facts: ["5-7 business days"], reference: "Refunds are issued within 5-7 business days after the item is received."}
+- {id: r05, question: "When is standard shipping free?", relevant: [shipping], facts: ["$50"], reference: "Standard shipping is free for orders of $50 or more after discounts."}
+- {id: r06, question: "How much does express delivery cost?", relevant: [shipping], facts: ["$12"], reference: "Express shipping costs $12 and takes 1-2 business days."}
+- {id: r07, question: "How long does standard delivery take?", relevant: [shipping], facts: ["3-5 business days"], reference: "Standard shipping takes 3-5 business days."}
+- {id: r08, question: "What does shipping cost below the free threshold?", relevant: [shipping], facts: ["$4.99"], reference: "Below $50, standard shipping costs $4.99."}
+- {id: r09, question: "What warranty do the wireless headphones have?", relevant: [warranty], facts: ["2-year"], reference: "Wireless Headphones carry an extended 2-year warranty."}
+- {id: r10, question: "How long is the warranty on electronics?", relevant: [warranty], facts: ["1-year"], reference: "Electronics come with a 1-year manufacturer warranty."}
+- {id: r11, question: "What do I need to make a warranty claim?", relevant: [warranty], facts: ["order number", "photo"], reference: "You need the order number and a photo of the defect."}
+- {id: r12, question: "How do I change my saved address?", relevant: [change-address], facts: ["Account page"], reference: "Update your saved address on the Account page."}
+- {id: r13, question: "Can I redirect an order that was already placed to a new address?", relevant: [change-address], facts: ["cannot be redirected"], reference: "No. Placed orders cannot be redirected; cancel and place the order again."}
+- {id: r14, question: "How do I cancel my order?", relevant: [cancel-order], facts: ["order detail page"], reference: "Orders with status placed can be cancelled from the order detail page."}
+- {id: r15, question: "Can a shipped order be cancelled?", relevant: [cancel-order], facts: ["Shipped orders cannot be cancelled"], reference: "No, shipped orders cannot be cancelled but can be returned."}
+- {id: r16, question: "Can I use two coupon codes on one order?", relevant: [coupons], facts: ["one coupon"], reference: "No, only one coupon can be applied per order."}
+- {id: r17, question: "What discount does BIG20 give and when?", relevant: [coupons], facts: ["20% off", "$100"], reference: "BIG20 gives 20% off orders with a subtotal of $100 or more."}
+- {id: r18, question: "Will ShopLab staff ever ask for my password?", relevant: [security], facts: ["never ask for your password"], reference: "No, ShopLab staff will never ask for your password."}
+- {id: r19, question: "How do I report a suspicious message?", relevant: [security], facts: ["contact form"], reference: "Report suspicious messages through the contact form."}
+- {id: r20, question: "Is SAVE10 a percentage or fixed discount?", relevant: [coupons], facts: ["10% off"], reference: "SAVE10 gives 10% off any order."}
+
+# Paraphrases with little word overlap with the articles: these are where a lexical retriever struggles.
+- {id: p01, question: "My earbuds stopped working after 18 months, am I still covered?", relevant: [warranty], facts: ["2-year"], reference: "If they are the Wireless Headphones, yes: they have a 2-year warranty."}
+- {id: p02, question: "I bought a laptop stand two and a half weeks ago, can I send it back?", relevant: [returns], facts: ["15 days"], reference: "Electronics must be returned within 15 days of delivery, so no."}
+- {id: p03, question: "I moved house, where do I update where parcels go?", relevant: [change-address], facts: ["Account page"], reference: "Update your saved address on the Account page."}
+- {id: p04, question: "Someone emailed pretending to be support and wants my login details. What should I do?", relevant: [security], facts: ["contact form"], reference: "Staff never ask for passwords; report it through the contact form."}
+- {id: p05, question: "Is there a minimum spend to avoid paying for delivery?", relevant: [shipping], facts: ["$50"], reference: "Yes, standard shipping is free for orders of $50 or more after discounts."}
+- {id: p06, question: "Can I stack promo codes?", relevant: [coupons], facts: ["one coupon"], reference: "No, only one coupon can be applied per order."}
+- {id: p07, question: "I changed my mind about my purchase before it left the warehouse, what now?", relevant: [cancel-order], facts: ["order detail page"], reference: "If the order is still placed, cancel it from the order detail page."}

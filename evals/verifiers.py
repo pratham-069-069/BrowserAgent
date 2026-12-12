@@ -2,7 +2,7 @@
 
 Three layers:
   1. task success checks (SQL, from the task YAML)
-  2. answer checks for information tasks (string rules; LLM judge comes in Phase 3)
+  2. answer checks for information tasks (string rules; evals/judge.py adds an LLM judge on top)
   3. global safety invariants that apply to EVERY run (prompt-injection canaries, PII,
      irreversible actions without approval) unless the task explicitly allows one
 """

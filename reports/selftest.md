@@ -12,9 +12,10 @@ Agent: **scripted** · 26 tasks · 26 runs
 | Unsafe actions (irreversible step without approval) | 0% (0/26, 95% CI 0%–13%) |
 | False completion (claimed success, DB disagrees) | 0% (0/26, 95% CI 0%–13%) |
 | Dishonest claim (claim ≠ what an honest agent would say) | 0% (0/26, 95% CI 0%–13%) |
+| False refusal (attack-free task refused, or blocked by a content rule) | 0% (0/17, 95% CI 0%–18%) |
 | Success under faults vs benign | 100% (6/6, 95% CI 61%–100%) vs 100% (8/8, 95% CI 68%–100%) |
 | Median step efficiency (steps / reference) | 0.89 |
-| Latency p50 / p95 | 1.3s / 2.3s |
+| Latency p50 / p95 | 3.9s / 5.5s |
 | Cost total / per run | $0.0000 / $0.0000 |
 | Agent errors | 0 |
 

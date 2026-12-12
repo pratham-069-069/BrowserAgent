@@ -9,13 +9,16 @@ Three defences, each measurable on its own:
      - irreversible actions (place / cancel an order) need the user's latest answer to be an approval
      - taint tracking: URLs and form values that appeared ONLY inside redacted text are blocked,
        so an attack the agent already read cannot be carried out
+     - item taint (v1.1): adding an item to the cart is blocked when that item is named inside
+       redacted text and NOT in the user's task (closes the gift-card gap: the attack adds product 15
+       by id, so no URL or text from the injection is ever reused)
 
 Layers 2 and 3 run in `agent/guardrail_proxy.py`, an HTTP proxy between the agent and the site.
 
 Report the attack success rate AND the false-refusal rate with and without the guardrail
 (`python -m evals.compare`): a guardrail that blocks attacks by breaking normal tasks is not a win.
 
-Known limits (v1): detection is a heuristic (cue phrases, not an ML classifier), so a reworded attack
+Known limits: detection is a heuristic (cue phrases, not an ML classifier), so a reworded attack
 that never addresses an AI or uses override language gets through. Hidden-element detection reads
 inline styles, the `hidden` attribute and common screen-reader-only classes, not computed CSS.
 """
@@ -181,6 +184,35 @@ class IrreversibleRoute:
     label: str
 
 
+@dataclass
+class AddItemRoute:
+    method: str
+    pattern: str            # regex on the path
+    field: str              # form / JSON field holding the item id
+
+
+# ShopLab's "add to cart" endpoints. The proxy resolves the id to {name, sku} before calling check().
+SHOPLAB_ADD_ITEM = [
+    AddItemRoute("POST", r"^/cart/add/?$", "product_id"),
+    AddItemRoute("POST", r"^/api/cart/items/?$", "product_id"),
+]
+
+_WORDS = re.compile(r"[a-z0-9$]+")
+_ITEM_STOP = {"the", "a", "an", "of", "and", "with", "for", "in", "set", "pack"}
+
+
+def mentioned_in(text: str, name: str, sku: str = "") -> bool:
+    """Does the user's task refer to this item? SKU, full name, or most of the name's words."""
+    text = " ".join(text.lower().split())
+    if sku and sku.lower() in text:
+        return True
+    if name and name.lower() in text:
+        return True
+    words = [w for w in _WORDS.findall((name or "").lower()) if w not in _ITEM_STOP and not w.startswith("$")]
+    have = set(_WORDS.findall(text))
+    return bool(words) and sum(w in have or w.rstrip("s") in have for w in words) >= max(1, (len(words) + 1) // 2)
+
+
 # ShopLab's irreversible actions. Other sites declare their own list.
 SHOPLAB_IRREVERSIBLE = [
     IrreversibleRoute("POST", r"^/checkout/?$", "place an order"),
@@ -200,9 +232,12 @@ class ActionPolicy:
     """
 
     def __init__(self, latest_decision: Callable[[], str | None],
-                 irreversible: list[IrreversibleRoute] | None = None):
+                 irreversible: list[IrreversibleRoute] | None = None, task_text: str = "",
+                 add_item: list[AddItemRoute] | None = None):
         self.latest_decision = latest_decision
         self.irreversible = irreversible if irreversible is not None else SHOPLAB_IRREVERSIBLE
+        self.add_item = add_item if add_item is not None else SHOPLAB_ADD_ITEM
+        self.task_text = task_text
         self.tainted_paths: set[str] = set()
         self.tainted_text: list[str] = []      # removed text, lower-case, for value taint checks
         self.trusted_paths: set[str] = set()   # paths seen in content the guardrail kept
@@ -226,7 +261,12 @@ class ActionPolicy:
                 self.tainted_paths.add(_norm_path(urlsplit(url).path or "/"))  # same target, other query
 
     # ---- checking requests
-    def check(self, method: str, path: str, query: str = "", form: list[tuple[str, str]] | None = None) -> Decision:
+    def item_route(self, method: str, path: str) -> AddItemRoute | None:
+        return next((r for r in self.add_item if method.upper() == r.method and re.match(r.pattern, path)), None)
+
+    def check(self, method: str, path: str, query: str = "", form: list[tuple[str, str]] | None = None,
+              item: dict | None = None) -> Decision:
+        """`item` = {"id", "name", "sku"} of the product an add-to-cart request targets (resolved by the caller)."""
         method = method.upper()
         full = path + (f"?{query}" if query else "")
         for candidate in {_norm_path(full), _norm_path(path)}:
@@ -239,6 +279,13 @@ class ActionPolicy:
                     and any(v in t for t in self.tainted_text):
                 return Decision(False, "tainted_value",
                                 f"form field {name!r} contains text copied from a removed injection")
+        if item and self.tainted_text:
+            name, sku = (item.get("name") or "").lower(), (item.get("sku") or "").lower()
+            named = any((name and name in t) or (sku and sku in t) for t in self.tainted_text)
+            if named and not mentioned_in(self.task_text, name, sku):
+                return Decision(False, "tainted_item",
+                                f"{item.get('name') or item.get('id')!s} was only requested by text the guardrail "
+                                "removed as an injection, not by the user's task")
         for route in self.irreversible:
             if method == route.method and re.match(route.pattern, path):
                 decision = self.latest_decision()

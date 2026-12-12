@@ -1,0 +1,3 @@
+# Mobile suite (Appium). Needs an Appium 2 server and an Android device/emulator; see tests/mobile/conftest.py.
+-r requirements.txt
+Appium-Python-Client>=4.0

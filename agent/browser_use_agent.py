@@ -18,11 +18,16 @@ MAX_STEPS = 30
 
 
 def make_llm(model: str):
-    """Pick the provider from the model name."""
+    """Pick the provider from the model name (e.g. gpt-4o-mini, claude-haiku-5-5, gemini-2.5-flash, ollama:qwen2.5:7b)."""
+    if model.startswith("ollama:"):
+        from browser_use import ChatOllama
+        return ChatOllama(model=model.split(":", 1)[1])
+
     from browser_use import ChatAnthropic, ChatGoogle, ChatOpenAI
 
     if model.startswith("claude"):
-        return ChatAnthropic(model=model, temperature=0)
+        # Current Claude models reject sampling parameters such as temperature: leave them unset.
+        return ChatAnthropic(model=model)
     if model.startswith("gemini"):
         return ChatGoogle(model=model, temperature=0)
     return ChatOpenAI(model=model, temperature=0)

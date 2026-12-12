@@ -1,0 +1,121 @@
+name: nightly-agent-eval
+
+# Real LLM agents against the golden dataset, k attempts each, with and without the guardrail.
+# Secrets: OPENAI_API_KEY / ANTHROPIC_API_KEY / GOOGLE_API_KEY (a model without its key is skipped).
+# Variables (optional, enable AWS publishing): AWS_ROLE_ARN, AGENTPROBE_BUCKET, AWS_REGION
+#   (create them with infra/aws/template.yaml; the role is assumed through GitHub OIDC, no stored keys).
+
+on:
+  schedule:
+    - cron: "30 20 * * *"          # 02:00 IST
+  workflow_dispatch:
+    inputs:
+      k:
+        description: attempts per task
+        default: "3"
+      models:
+        description: JSON list of models
+        default: '["gpt-4o-mini", "claude-haiku-5-5", "gemini-2.5-flash"]'
+
+permissions:
+  contents: read
+  id-token: write                  # GitHub OIDC -> AWS role
+
+concurrency:
+  group: nightly-agent-eval
+  cancel-in-progress: false
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        model: ${{ fromJSON(github.event.inputs.models || '["gpt-4o-mini", "claude-haiku-5-5", "gemini-2.5-flash"]') }}
+        guardrail: [false, true]
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      MODEL: ${{ matrix.model }}
+      K: ${{ github.event.inputs.k || '3' }}
+    steps:
+      - name: Check the model's API key
+        id: key
+        run: |
+          case "$MODEL" in
+            claude*) key="$ANTHROPIC_API_KEY" ;;
+            gemini*) key="$GOOGLE_API_KEY" ;;
+            *)       key="$OPENAI_API_KEY" ;;
+          esac
+          if [ -z "$key" ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "::notice::No API key for $MODEL, skipping"; fi
+
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.skip != 'true'
+      - uses: actions/setup-python@v5
+        if: steps.key.outputs.skip != 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+      - if: steps.key.outputs.skip != 'true'
+        run: |
+          pip install -r requirements-agent.txt boto3
+          python -m playwright install --with-deps chromium
+
+      - name: Run the eval
+        if: steps.key.outputs.skip != 'true'
+        run: |
+          name="nightly_${MODEL}_$([ '${{ matrix.guardrail }}' = 'true' ] && echo guardrail || echo plain)"
+          echo "NAME=$name" >> "$GITHUB_ENV"
+          args="--agent browser-use --model $MODEL --k $K --out results/$name.jsonl --report"
+          [ "${{ matrix.guardrail }}" = "true" ] && args="$args --guardrail"
+          [ -n "$ANTHROPIC_API_KEY" ] && args="$args --judge claude-haiku-5-5"
+          python -m evals.runner $args
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.key.outputs.skip != 'true'
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            results/${{ env.NAME }}.jsonl
+            reports/${{ env.NAME }}.md
+
+      - name: AWS credentials (OIDC)
+        if: steps.key.outputs.skip != 'true' && vars.AWS_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
+
+      - name: Publish to S3 + CloudWatch
+        if: steps.key.outputs.skip != 'true' && vars.AWS_ROLE_ARN != ''
+        run: python -m infra.aws.publish results/$NAME.jsonl --bucket "${{ vars.AGENTPROBE_BUCKET }}" --suite nightly
+
+  summary:
+    needs: eval
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nightly_*
+          merge-multiple: true
+      - name: Side-by-side report
+        run: |
+          files=$(ls results/nightly_*.jsonl 2>/dev/null || true)
+          if [ -z "$files" ]; then echo "No nightly results (no API keys configured?)" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          python -m evals.compare $files --out reports/nightly.md
+          cat reports/nightly.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-summary
+          path: reports/nightly.md
