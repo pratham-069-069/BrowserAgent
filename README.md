@@ -24,8 +24,8 @@ Every verdict comes from the website's database, not from the agent saying "Done
   run with promptfoo or offline against any model, with and without the guardrail.
 - **Around the site** — Postman/Newman contract collection, Locust load test with an SLO gate,
   Appium suite for mobile Chrome on Android (local emulator or AWS Device Farm).
-- **Free nightly pipeline (GitHub only)** — a free OpenRouter model runs nightly in GitHub Actions under a
-  hard cap of 20 model requests a day, rotating through the tasks; results go to a
+- **Free nightly pipeline (GitHub only)** — a free OpenRouter model (Gemini when OpenRouter fails) runs nightly
+  in GitHub Actions under a hard cap of 30 model requests a day, rotating through the tasks; results go to a
   `results-data` branch, DuckDB runs the saved SQL queries over them, a dashboard is published to GitHub Pages,
   breached thresholds open an issue, and flagged failures come back as a pull request adding regression tasks.
 - **Optional AWS stack** — the same pipeline as CloudFormation: S3 + Athena, CloudWatch metrics and alarms, and
@@ -65,6 +65,9 @@ call is one request); keep it small on free tiers, which count requests per day,
 pip install -r requirements-agent.txt
 python -m evals.runner --agent browser-use --model openrouter:z-ai/glm-5.3:free --task buy-blue-mug --max-llm-calls 10 --max-steps 10 --report
 python -m evals.runner --agent browser-use --model gemini-3.5-flash-lite --task buy-blue-mug --max-llm-calls 15 --report
+# if OpenRouter's provider fails (429 busy, outage, bad key), redo the attempt and the rest of the run on Gemini;
+# both share the cap, and Gemini's records go to <out>_fallback.jsonl as their own model
+python -m evals.runner --agent browser-use --model openrouter:z-ai/glm-5.3:free --fallback-model gemini-3.5-flash-lite --task buy-blue-mug --max-llm-calls 15 --max-steps 10 --report
 python -m evals.runner --agent browser-use --model gpt-4o-mini --k 3 --report
 python -m evals.runner --agent browser-use --model claude-haiku-5-5 --k 3 --guardrail --judge claude-haiku-5-5 --report
 ```
@@ -93,7 +96,7 @@ Free results pipeline, the same steps the nightly workflow runs (`store/` and `s
 python -m infra.github.store add results/guard-clean.jsonl --store store --suite harness
 python -m infra.github.queries --store store                          # the saved SQL queries, via DuckDB
 python -m infra.github.alerts --store store --suite harness           # exit 1 when a threshold is breached
-python -m infra.github.budget --store store --daily 20 --jobs 2       # model requests left today, per job
+python -m infra.github.budget --store store --daily 30 --jobs 2       # model requests left today, per job
 python -m infra.github.dashboard --store store --out site/index.html  # the GitHub Pages dashboard
 ```
 
@@ -114,11 +117,13 @@ python -m infra.aws.publish results/latest.jsonl --bucket <bucket> --suite night
    (otherwise regression tasks arrive as an issue instead of a PR).
 5. Actions > nightly-agent-eval > Run workflow. It then runs every night at 02:00 IST.
 
-Free-tier quotas are small, so the whole workflow makes at most `NIGHTLY_DAILY_REQUESTS` (default 20) model
-requests per UTC day, manual runs included: a `budget` job subtracts what today's stored runs used and
+Free-tier quotas are small, so the whole workflow makes at most `NIGHTLY_DAILY_REQUESTS` (default 30) model
+requests per UTC day, OpenRouter and Gemini together, manual runs included: a `budget` job subtracts what today's stored runs used and
 splits the rest between the plain and guardrail jobs, and each runs tasks from today's point in a rotation
 until fewer than `NIGHTLY_MAX_STEPS` (default 10) requests are left. With the defaults that is one task per
-job per night, the same task in both, covering the dataset over 26 nights. Success alerts look at the last
+job per night, the same task in both, covering the dataset over 26 nights. When the free OpenRouter endpoint
+fails, the job switches to `NIGHTLY_FALLBACK_MODEL` (default `gemini-3.5-flash-lite`, needs the
+`GOOGLE_API_KEY` secret) for that task and the rest of the job; the failed request still counts toward the cap. Success alerts look at the last
 7 days (`AGENTPROBE_SUCCESS_WINDOW_DAYS`) once they hold 5 runs (`AGENTPROBE_MIN_RUNS`).
 `NIGHTLY_ARGS` can narrow the task set (e.g. `--category benign --category injection`).
 GitHub pauses scheduled workflows in repositories with no activity for 60 days.

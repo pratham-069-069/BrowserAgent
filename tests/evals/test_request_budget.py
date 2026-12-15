@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -180,3 +180,86 @@ def test_other_errors_are_not_retried():
     with pytest.raises(ValueError):
         asyncio.run(metered(Broken(), b, backoff_s=0).ainvoke([]))
     assert b.used == 1
+
+
+def test_failed_provider_is_marked_and_not_called_again():
+    from agent.browser_use_agent import ProviderDown, ProviderHealth
+
+    health, b = ProviderHealth(), RequestBudget(10)
+    llm = metered(_BusyChat(busy=5), b, rate_limit_retries=0, health=health)
+    with pytest.raises(RuntimeError, match="429"):
+        asyncio.run(llm.ainvoke([]))
+    assert health.failed and b.used == 1
+    with pytest.raises(ProviderDown):                     # browser-use's own retries send nothing more
+        asyncio.run(llm.ainvoke([]))
+    assert b.used == 1 and llm.sent == 1
+
+
+def test_provider_down_versus_bad_output():
+    from browser_use.llm.exceptions import ModelProviderError
+
+    from agent.browser_use_agent import is_provider_down
+
+    def wrapped(cause):
+        err = ModelProviderError(message=str(cause))
+        err.__cause__ = cause
+        return err
+
+    class APIStatusError(Exception):
+        def __init__(self, code):
+            super().__init__(f"status {code}")
+            self.status_code = code
+
+    assert is_provider_down(wrapped(APIStatusError(503)))
+    assert is_provider_down(wrapped(APIStatusError(401)))
+    assert not is_provider_down(wrapped(APIStatusError(400)))
+    assert not is_provider_down(ModelProviderError(message="could not parse the model's JSON"))
+    assert not is_provider_down(ValueError("bad schema"))
+
+
+class _ModelAgent(_FakeAgent):
+    """A fake agent per model: `down` models fail at the provider after `calls` requests."""
+
+    def __init__(self, model, budget, calls, max_steps, down):
+        super().__init__(budget, calls, max_steps)
+        self.model, self.down = model, down
+
+    def run(self, task, start_url, user):
+        result = super().run(task, start_url, user)
+        result.model = self.model
+        if self.down and not result.budget_exhausted:
+            result.provider_failed, result.error = True, "Model provider failed: 429"
+        return result
+
+
+def _run_fallback(monkeypatch, tmp_path, cap, steps, primary_calls, fallback_calls=3):
+    def make(name, model, *a, budget=None, **k):
+        if model == "gem":
+            return _ModelAgent(model, budget, fallback_calls, steps, down=False)
+        return _ModelAgent(model, budget, primary_calls, steps, down=True)
+    monkeypatch.setattr(runner, "make_agent", make)
+    monkeypatch.setattr(runner, "RESULTS", tmp_path)
+    out = tmp_path / "r.jsonl"
+    code = runner.main(["--agent", "browser-use", "--model", "or", "--fallback-model", "gem", "--category", "benign",
+                        "--max-llm-calls", str(cap), "--max-steps", str(steps), "--out", str(out), "--slow-delay", "0"])
+
+    def read(p):
+        return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+    return code, read(out), read(tmp_path / "r_fallback.jsonl")
+
+
+def test_failed_primary_hands_the_run_to_the_fallback_within_the_cap(monkeypatch, tmp_path):
+    from infra.github.store import metrics_row
+
+    code, primary, fallback = _run_fallback(monkeypatch, tmp_path, cap=15, steps=4, primary_calls=1)
+    assert code == 0 and primary == []                    # the outage is not recorded as an agent result
+    assert [r["model"] for r in fallback] == ["gem"] * 4  # 1+3, then 3+3+3; 2 left < 4
+    assert fallback[0]["fallback_from"] == "or" and fallback[0]["primary_llm_calls"] == 1
+    assert "primary_llm_calls" not in fallback[1]         # later attempts go straight to the fallback
+    assert metrics_row(fallback, "nightly", datetime.now(timezone.utc), "x")["LlmCalls"] == 13
+
+
+def test_primary_failure_is_kept_when_no_room_is_left_for_the_fallback(monkeypatch, tmp_path):
+    code, primary, fallback = _run_fallback(monkeypatch, tmp_path, cap=5, steps=4, primary_calls=2)
+    assert fallback == [] and len(primary) == 1          # 3 left < 4: no fallback attempt
+    assert primary[0]["provider_failed"] and primary[0]["llm_calls"] == 2   # still counted toward the cap

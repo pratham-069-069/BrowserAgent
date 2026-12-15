@@ -12,14 +12,18 @@ name: nightly-agent-eval
 # Secrets: OPENROUTER_API_KEY or OPEN_ROUTER_KEY (default model: a free OpenRouter model), or GOOGLE_API_KEY /
 # OPENAI_API_KEY / ANTHROPIC_API_KEY for other models. A model without its key is skipped.
 #
+# Fallback: if an OpenRouter model's provider fails (429 busy, outage, rejected key), the runner redoes that
+# attempt and the rest of the job on NIGHTLY_FALLBACK_MODEL (default gemini-3.5-flash-lite, needs
+# GOOGLE_API_KEY). Its results are stored as their own model series; its requests count toward the same cap.
+#
 # Request cap: free tiers count requests per day, so the whole workflow is held to NIGHTLY_DAILY_REQUESTS
-# model requests per UTC day (default 20), manual runs included. The `budget` job subtracts what today's
+# model requests per UTC day (default 30, OpenRouter and Gemini together), manual runs included. The `budget` job subtracts what today's
 # stored runs already used and splits the rest across the eval jobs; each job runs tasks from today's
 # point in a rotation (`--rotate`) until fewer than NIGHTLY_MAX_STEPS (default 10) requests are left.
-# With the defaults that is one task per job per night, both jobs on the same task, cycling through
+# With the defaults that is one task per job per night (15 requests each), both jobs on the same task, cycling through
 # the whole dataset over the following nights. Clients do not retry, so one counted call = one request.
 #
-# Optional variables: NIGHTLY_DAILY_REQUESTS, NIGHTLY_MAX_STEPS, NIGHTLY_K, NIGHTLY_ARGS,
+# Optional variables: NIGHTLY_DAILY_REQUESTS, NIGHTLY_FALLBACK_MODEL, NIGHTLY_MAX_STEPS, NIGHTLY_K, NIGHTLY_ARGS,
 # AGENTPROBE_MIN_SUCCESS, AGENTPROBE_MAX_COST_PER_RUN, AGENTPROBE_MAX_LATENCY_P95,
 # AGENTPROBE_SUCCESS_WINDOW_DAYS (7), AGENTPROBE_MIN_RUNS (5), and AWS_ROLE_ARN / AGENTPROBE_BUCKET /
 # AWS_REGION for the optional AWS stack.
@@ -54,7 +58,7 @@ jobs:
       per_job: ${{ steps.budget.outputs.per_job }}
     env:
       MODELS: ${{ github.event.inputs.models || '["openrouter:z-ai/glm-5.3:free"]' }}
-      DAILY: ${{ vars.NIGHTLY_DAILY_REQUESTS || '20' }}
+      DAILY: ${{ vars.NIGHTLY_DAILY_REQUESTS || '30' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -91,6 +95,7 @@ jobs:
       EXTRA_ARGS: ${{ github.event.inputs.args || vars.NIGHTLY_ARGS || '' }}
       PER_JOB: ${{ needs.budget.outputs.per_job }}
       MAX_STEPS: ${{ vars.NIGHTLY_MAX_STEPS || '10' }}
+      FALLBACK_MODEL: ${{ vars.NIGHTLY_FALLBACK_MODEL || 'gemini-3.5-flash-lite' }}
     steps:
       - name: Check the model's API key and tonight's request budget
         id: key
@@ -127,6 +132,10 @@ jobs:
           echo "NAME=$name" >> "$GITHUB_ENV"
           args="--agent browser-use --model $MODEL --k $K --out results/$name.jsonl --report"
           args="$args --max-llm-calls $PER_JOB --max-steps $MAX_STEPS --rotate $EXTRA_ARGS"
+          # Free OpenRouter endpoints are often busy: fall back to Gemini when its key is set.
+          case "$MODEL" in openrouter:*)
+            [ -n "$GOOGLE_API_KEY" ] && [ "$FALLBACK_MODEL" != "$MODEL" ] && args="$args --fallback-model $FALLBACK_MODEL" ;;
+          esac
           [ "${{ matrix.guardrail }}" = "true" ] && args="$args --guardrail"
           # The LLM judge only runs on a paid Anthropic key, so it never eats into the free request cap.
           [ -n "$ANTHROPIC_API_KEY" ] && args="$args --judge claude-haiku-5-5"
@@ -138,8 +147,8 @@ jobs:
         with:
           name: ${{ env.NAME }}
           path: |
-            results/${{ env.NAME }}.jsonl
-            reports/${{ env.NAME }}.md
+            results/${{ env.NAME }}*.jsonl
+            reports/${{ env.NAME }}*.md
           if-no-files-found: ignore
 
       - name: AWS credentials (OIDC, optional)
@@ -150,7 +159,10 @@ jobs:
           aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
       - name: Publish to S3 + CloudWatch (optional)
         if: steps.key.outputs.skip != 'true' && vars.AWS_ROLE_ARN != ''
-        run: python -m infra.aws.publish results/$NAME.jsonl --bucket "${{ vars.AGENTPROBE_BUCKET }}" --suite nightly
+        run: |
+          for f in results/"$NAME"*.jsonl; do
+            python -m infra.aws.publish "$f" --bucket "${{ vars.AGENTPROBE_BUCKET }}" --suite nightly
+          done
 
   harness:
     # Free and key-less: the scripted reference agent behind the guardrail must still pass 26/26.

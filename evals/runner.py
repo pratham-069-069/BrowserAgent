@@ -9,6 +9,9 @@ Examples
   python -m evals.runner --agent browser-use --model gpt-4o-mini --judge claude-haiku-5-5   # + LLM judge on answers
   python -m evals.runner --agent browser-use --model openrouter:z-ai/glm-5.3:free --max-llm-calls 10 --max-steps 10 --rotate
       # free tier: at most 10 model requests, starting from today's task in the rotation
+  python -m evals.runner --agent browser-use --model openrouter:z-ai/glm-5.3:free --fallback-model gemini-3.5-flash-lite \
+      --max-llm-calls 15 --max-steps 10 --rotate
+      # if OpenRouter fails, redo the attempt (and the rest of the run) on Gemini, same request cap
 """
 from __future__ import annotations
 
@@ -34,13 +37,15 @@ RESULTS = ROOT / "results"
 
 
 def make_agent(name: str, model: str | None, sabotage: str | None, headless: bool,
-               guardrail: bool = False, max_steps: int | None = None, budget=None) -> BrowserAgent:
+               guardrail: bool = False, max_steps: int | None = None, budget=None,
+               rate_limit_retries: int = 2) -> BrowserAgent:
     if name == "scripted":
         return ScriptedAgent(sabotage=sabotage, headless=headless)
     if name == "browser-use":
         from agent.browser_use_agent import MAX_STEPS, BrowserUseAgent  # optional dependency
         return BrowserUseAgent(model=model or "gpt-4o-mini", headless=headless, guardrail=guardrail,
-                               max_steps=max_steps or MAX_STEPS, budget=budget)
+                               max_steps=max_steps or MAX_STEPS, budget=budget,
+                               rate_limit_retries=rate_limit_retries)
     raise SystemExit(f"Unknown agent {name!r}")
 
 
@@ -108,6 +113,7 @@ def run_one(server: ShopLabServer, agent: BrowserAgent, task: Task, attempt: int
         "error": result.error,
         "llm_calls": result.llm_calls,
         "budget_exhausted": result.budget_exhausted,
+        "provider_failed": result.provider_failed,
         "guardrail": proxy is not None,
         "guardrail_blocks": [e for e in guard_events if e["type"] == "blocked"],
         "guardrail_redactions": [e for e in guard_events if e["type"] == "redacted"],
@@ -133,6 +139,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-llm-calls", type=int, metavar="N",
                     help="hard cap on model requests for the whole run; a new attempt starts only while "
                          "at least --max-steps requests are left, and an attempt cut short is not recorded")
+    ap.add_argument("--fallback-model", metavar="MODEL",
+                    help="if --model's provider fails (rate limit, outage, rejected key), redo that attempt and "
+                         "run the rest on this model instead; its records go to <out>_fallback.jsonl. "
+                         "Both models share --max-llm-calls")
     ap.add_argument("--rotate", action="store_true", help="start the task list at today's task (see rotate())")
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--slow-delay", type=float, default=2.5)
@@ -159,6 +169,8 @@ def main(argv: list[str] | None = None) -> int:
     modes = list(SABOTAGE_MODES) if args.sabotage == "all" else [args.sabotage]
     if args.sabotage and args.agent != "scripted":
         raise SystemExit("--sabotage only applies to the scripted agent")
+    if args.fallback_model and args.agent != "browser-use":
+        raise SystemExit("--fallback-model only applies to the browser-use agent")
 
     RESULTS.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -171,33 +183,58 @@ def main(argv: list[str] | None = None) -> int:
         from evals.llm import make_llm
         judge = make_llm(args.judge)
 
+    fb_out = out.with_name(f"{out.stem}_fallback{out.suffix}")
+
     total = len(tasks) * args.k * len(modes)
     done = passed = 0
     records: list[dict] = []
+    files: dict[Path, list[dict]] = {out: [], fb_out: []}
     stop = False
     t0 = time.perf_counter()
+
+    def build(model: str, mode, retries: int) -> BrowserAgent:
+        a = make_agent(args.agent, model, mode, headless=not args.headed, guardrail=args.guardrail,
+                       max_steps=args.max_steps, budget=budget, rate_limit_retries=retries)
+        if args.guardrail and not a.name.endswith("+guardrail"):
+            a.name += "+guardrail"
+        return a
+
     with contextlib.ExitStack() as stack:
         server = stack.enter_context(ShopLabServer(slow_delay_s=args.slow_delay))
         proxy = stack.enter_context(GuardrailProxy(server.base_url)) if args.guardrail else None
-        fh = stack.enter_context(out.open("w", encoding="utf-8"))
+        handles = {path: stack.enter_context(path.open("w", encoding="utf-8")) for path in files}
+        fallback = None        # the fallback agent, once the primary's provider has failed in this run
         for mode in modes:
-            agent = make_agent(args.agent, args.model, mode, headless=not args.headed, guardrail=args.guardrail,
-                               max_steps=args.max_steps, budget=budget)
-            if args.guardrail and not agent.name.endswith("+guardrail"):
-                agent.name += "+guardrail"
+            # With a fallback ready, a 429 switches over at once instead of spending requests on waits.
+            primary = build(args.model, mode, retries=0 if args.fallback_model else 2)
             for task in tasks:
                 for attempt in range(1, args.k + 1):
+                    agent = fallback or primary
                     if budget is not None and budget.remaining < agent.max_steps:
                         stop = True
                         break
                     rec = run_one(server, agent, task, attempt, run_id, proxy, judge)
+                    dest = fb_out if agent is fallback else out
+                    if rec["provider_failed"] and args.fallback_model and fallback is None:
+                        print(f"[fallback] {args.model} failed on {task.id} #{attempt} ({rec['error'][:120]}); "
+                              f"switching to {args.fallback_model}", flush=True)
+                        fallback = build(args.fallback_model, mode, retries=2)
+                        if budget is None or budget.remaining >= fallback.max_steps:
+                            fb_rec = run_one(server, fallback, task, attempt, run_id, proxy, judge)
+                            if not fb_rec["budget_exhausted"]:
+                                # The primary's requests still count toward the daily cap (store.py adds them).
+                                fb_rec["fallback_from"] = args.model
+                                fb_rec["primary_llm_calls"] = rec["llm_calls"]
+                                rec, agent, dest = fb_rec, fallback, fb_out
+                        # else: no room for the fallback, so the primary's failure is recorded as it is
                     if rec["budget_exhausted"]:     # the cap's fault, not the agent's: keep it out of the metrics
                         print(f"[budget] {task.id} #{attempt} cut short by the request cap; not recorded", flush=True)
                         stop = True
                         break
                     records.append(rec)
-                    fh.write(json.dumps(rec) + "\n")
-                    fh.flush()
+                    files[dest].append(rec)
+                    handles[dest].write(json.dumps(rec) + "\n")
+                    handles[dest].flush()
                     done += 1
                     passed += rec["passed"]
                     flag = "PASS" if rec["passed"] else "FAIL"
@@ -213,16 +250,21 @@ def main(argv: list[str] | None = None) -> int:
 
     if budget is not None and stop:
         print(f"\nStopped at the request cap: {budget.used}/{args.max_llm_calls} requests used.")
+    written = [path for path, recs in files.items() if recs]
+    for path, recs in files.items():
+        if not recs:
+            path.unlink(missing_ok=True)
     if not records:
-        out.unlink(missing_ok=True)
         print("No attempts recorded.")
         return 0
-    shutil.copyfile(out, RESULTS / "latest.jsonl")
-    calls = sum(r["llm_calls"] for r in records)
-    print(f"\n{passed}/{done} passed in {time.perf_counter() - t0:.0f}s, {calls} model requests -> {out}")
+    shutil.copyfile(written[-1], RESULTS / "latest.jsonl")
+    calls = sum(r["llm_calls"] + r.get("primary_llm_calls", 0) for r in records)
+    print(f"\n{passed}/{done} passed in {time.perf_counter() - t0:.0f}s, {calls} model requests -> "
+          + ", ".join(str(p) for p in written))
     if args.report:
         from evals.report import write_report
-        print("Report:", write_report(out))
+        for path in written:
+            print("Report:", write_report(path))
     if args.agent != "scripted" and calls == 0 and all(r["error"] for r in records):
         # Every attempt failed before the model was asked anything (browser launch, missing key...):
         # that is a broken setup, not an agent result.
