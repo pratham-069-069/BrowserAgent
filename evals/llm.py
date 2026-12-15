@@ -5,6 +5,7 @@ Pick a backend from the model name:
     claude-haiku-5-5            Anthropic (official `anthropic` SDK; `ant auth login` or ANTHROPIC_API_KEY)
     gpt-4o-mini                 OpenAI (official `openai` SDK; OPENAI_API_KEY)
     gemini-3.5-flash-lite       Google (official `google-genai` SDK; GOOGLE_API_KEY) — has a free tier
+    openrouter:z-ai/glm-5.3:free  OpenRouter (OpenAI-compatible API; OPENROUTER_API_KEY) — `:free` models cost nothing
     ollama:qwen2.5:7b           local Ollama server (OLLAMA_HOST, default http://127.0.0.1:11434) — free
     fake                        deterministic stub for tests (see FakeLLM)
 
@@ -108,6 +109,28 @@ class OpenAILLM(LLM):
                           usage.completion_tokens if usage else 0, self.model)
 
 
+class OpenRouterLLM(LLM):
+    """OpenRouter's OpenAI-compatible endpoint. Free (`:free`) models are capped per day, failed calls
+    included, so the client does not retry."""
+
+    def __init__(self, model: str):
+        import openai  # installed with browser-use
+
+        self.name = model.split(":", 1)[1]     # OpenRouter's id, e.g. z-ai/glm-5.3:free
+        self.model = model
+        self.client = openai.OpenAI(base_url="https://openrouter.ai/api/v1", max_retries=0,
+                                    api_key=os.environ.get("OPENROUTER_API_KEY"))
+
+    def complete(self, system: str, user: str, max_tokens: int = 2048) -> Completion:
+        resp = self.client.chat.completions.create(
+            model=self.name, temperature=0, max_tokens=max_tokens,
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+        )
+        usage = resp.usage
+        return Completion(resp.choices[0].message.content or "", usage.prompt_tokens if usage else 0,
+                          usage.completion_tokens if usage else 0, self.model)
+
+
 class GeminiLLM(LLM):
     def __init__(self, model: str):
         from google import genai  # optional dependency: pip install google-genai
@@ -170,6 +193,8 @@ def make_llm(model: str | None = None) -> LLM:
     model = model or DEFAULT_JUDGE_MODEL
     if model.startswith("ollama:"):
         return OllamaLLM(model.split(":", 1)[1])
+    if model.startswith("openrouter:"):
+        return OpenRouterLLM(model)
     if model.startswith("claude"):
         return AnthropicLLM(model)
     if model.startswith("gemini"):

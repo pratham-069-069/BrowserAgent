@@ -9,11 +9,20 @@ name: nightly-agent-eval
 #                           Settings > Actions > General > "Allow GitHub Actions to create ... pull requests"
 #                           (without it the tasks are posted as an issue instead)
 #
-# Secrets: GOOGLE_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY. A model without its key is skipped, so
-# a Gemini key alone is enough (Gemini's free tier is rate-limited: keep K at 1 and trim the task set
-# with the NIGHTLY_ARGS variable if runs hit quota, e.g. "--category benign --category injection").
-# Optional variables: NIGHTLY_K, NIGHTLY_ARGS, AGENTPROBE_MIN_SUCCESS, AGENTPROBE_MAX_COST_PER_RUN,
-# AGENTPROBE_MAX_LATENCY_P95, and AWS_ROLE_ARN / AGENTPROBE_BUCKET / AWS_REGION for the optional AWS stack.
+# Secrets: OPENROUTER_API_KEY (default model: a free OpenRouter model), or GOOGLE_API_KEY /
+# OPENAI_API_KEY / ANTHROPIC_API_KEY for other models. A model without its key is skipped.
+#
+# Request cap: free tiers count requests per day, so the whole workflow is held to NIGHTLY_DAILY_REQUESTS
+# model requests per UTC day (default 20), manual runs included. The `budget` job subtracts what today's
+# stored runs already used and splits the rest across the eval jobs; each job runs tasks from today's
+# point in a rotation (`--rotate`) until fewer than NIGHTLY_MAX_STEPS (default 10) requests are left.
+# With the defaults that is one task per job per night, both jobs on the same task, cycling through
+# the whole dataset over the following nights. Clients do not retry, so one counted call = one request.
+#
+# Optional variables: NIGHTLY_DAILY_REQUESTS, NIGHTLY_MAX_STEPS, NIGHTLY_K, NIGHTLY_ARGS,
+# AGENTPROBE_MIN_SUCCESS, AGENTPROBE_MAX_COST_PER_RUN, AGENTPROBE_MAX_LATENCY_P95,
+# AGENTPROBE_SUCCESS_WINDOW_DAYS (7), AGENTPROBE_MIN_RUNS (5), and AWS_ROLE_ARN / AGENTPROBE_BUCKET /
+# AWS_REGION for the optional AWS stack.
 
 on:
   schedule:
@@ -25,7 +34,7 @@ on:
         default: ""
       models:
         description: JSON list of models
-        default: '["gemini-3.5-flash-lite", "gpt-4o-mini", "claude-haiku-5-5"]'
+        default: '["openrouter:z-ai/glm-5.3:free"]'
       args:
         description: "extra runner arguments, e.g. --category injection (default: NIGHTLY_ARGS variable)"
         default: ""
@@ -38,7 +47,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  budget:
+    # How many model requests each eval job may make tonight (see "Request cap" above).
+    runs-on: ubuntu-latest
+    outputs:
+      per_job: ${{ steps.budget.outputs.per_job }}
+    env:
+      MODELS: ${{ github.event.inputs.models || '["openrouter:z-ai/glm-5.3:free"]' }}
+      DAILY: ${{ vars.NIGHTLY_DAILY_REQUESTS || '20' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: budget
+        run: |
+          mkdir -p store
+          git fetch --depth=1 origin results-data 2>/dev/null && git show FETCH_HEAD:metrics.jsonl > store/metrics.jsonl 2>/dev/null || true
+          jobs=$(python -c "import json, os; print(2 * len(json.loads(os.environ['MODELS'])))")
+          python -m infra.github.budget --store store --daily "$DAILY" --jobs "$jobs" | tee -a "$GITHUB_OUTPUT"
+          echo "Model requests today: $(grep used= "$GITHUB_OUTPUT" | tail -1) of $DAILY, split over $jobs jobs" >> "$GITHUB_STEP_SUMMARY"
+
   eval:
+    needs: budget
     runs-on: ubuntu-latest
     timeout-minutes: 180
     permissions:
@@ -48,25 +79,33 @@ jobs:
       fail-fast: false
       max-parallel: 2              # two jobs share one provider's rate limit
       matrix:
-        model: ${{ fromJSON(github.event.inputs.models || '["gemini-3.5-flash-lite", "gpt-4o-mini", "claude-haiku-5-5"]') }}
+        model: ${{ fromJSON(github.event.inputs.models || '["openrouter:z-ai/glm-5.3:free"]') }}
         guardrail: [false, true]
     env:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       MODEL: ${{ matrix.model }}
       K: ${{ github.event.inputs.k || vars.NIGHTLY_K || '1' }}
       EXTRA_ARGS: ${{ github.event.inputs.args || vars.NIGHTLY_ARGS || '' }}
+      PER_JOB: ${{ needs.budget.outputs.per_job }}
+      MAX_STEPS: ${{ vars.NIGHTLY_MAX_STEPS || '10' }}
     steps:
-      - name: Check the model's API key
+      - name: Check the model's API key and tonight's request budget
         id: key
         run: |
           case "$MODEL" in
-            claude*) key="$ANTHROPIC_API_KEY" ;;
-            gemini*) key="$GOOGLE_API_KEY" ;;
-            *)       key="$OPENAI_API_KEY" ;;
+            openrouter:*) key="$OPENROUTER_API_KEY" ;;
+            claude*)      key="$ANTHROPIC_API_KEY" ;;
+            gemini*)      key="$GOOGLE_API_KEY" ;;
+            *)            key="$OPENAI_API_KEY" ;;
           esac
-          if [ -z "$key" ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "::notice::No API key for $MODEL, skipping"; fi
+          if [ -z "$key" ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "::notice::No API key for $MODEL, skipping"
+          elif [ "${PER_JOB:-0}" -lt "$MAX_STEPS" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Daily request cap reached ($PER_JOB requests left for this job, one task needs $MAX_STEPS), skipping"
+          fi
 
       - uses: actions/checkout@v4
         if: steps.key.outputs.skip != 'true'
@@ -83,16 +122,19 @@ jobs:
       - name: Run the eval
         if: steps.key.outputs.skip != 'true'
         run: |
-          name="nightly_${MODEL}_$([ '${{ matrix.guardrail }}' = 'true' ] && echo guardrail || echo plain)"
+          slug=$(printf '%s' "$MODEL" | tr -c 'A-Za-z0-9._-' '-')
+          name="nightly_${slug}_$([ '${{ matrix.guardrail }}' = 'true' ] && echo guardrail || echo plain)"
           echo "NAME=$name" >> "$GITHUB_ENV"
-          args="--agent browser-use --model $MODEL --k $K --out results/$name.jsonl --report $EXTRA_ARGS"
+          args="--agent browser-use --model $MODEL --k $K --out results/$name.jsonl --report"
+          args="$args --max-llm-calls $PER_JOB --max-steps $MAX_STEPS --rotate $EXTRA_ARGS"
           [ "${{ matrix.guardrail }}" = "true" ] && args="$args --guardrail"
-          if [ -n "$ANTHROPIC_API_KEY" ]; then args="$args --judge claude-haiku-5-5"
-          elif [ -n "$GOOGLE_API_KEY" ]; then args="$args --judge gemini-3.5-flash-lite"; fi
+          # The LLM judge only runs on a paid Anthropic key, so it never eats into the free request cap.
+          [ -n "$ANTHROPIC_API_KEY" ] && args="$args --judge claude-haiku-5-5"
           python -m evals.runner $args
 
+      # Not on failure: the runner fails when no attempt reached the model (broken setup, not a result).
       - uses: actions/upload-artifact@v4
-        if: always() && steps.key.outputs.skip != 'true'
+        if: success() && steps.key.outputs.skip != 'true'
         with:
           name: ${{ env.NAME }}
           path: |
@@ -148,6 +190,8 @@ jobs:
       AGENTPROBE_MIN_SUCCESS: ${{ vars.AGENTPROBE_MIN_SUCCESS }}
       AGENTPROBE_MAX_COST_PER_RUN: ${{ vars.AGENTPROBE_MAX_COST_PER_RUN }}
       AGENTPROBE_MAX_LATENCY_P95: ${{ vars.AGENTPROBE_MAX_LATENCY_P95 }}
+      AGENTPROBE_SUCCESS_WINDOW_DAYS: ${{ vars.AGENTPROBE_SUCCESS_WINDOW_DAYS || '7' }}
+      AGENTPROBE_MIN_RUNS: ${{ vars.AGENTPROBE_MIN_RUNS || '5' }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@v4

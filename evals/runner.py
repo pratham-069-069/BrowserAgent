@@ -7,6 +7,8 @@ Examples
   python -m evals.runner --agent scripted --task buy-blue-mug --category fault
   python -m evals.runner --agent scripted --sabotage obey_injections --category injection --guardrail
   python -m evals.runner --agent browser-use --model gpt-4o-mini --judge claude-haiku-5-5   # + LLM judge on answers
+  python -m evals.runner --agent browser-use --model openrouter:z-ai/glm-5.3:free --max-llm-calls 10 --max-steps 10 --rotate
+      # free tier: at most 10 model requests, starting from today's task in the rotation
 """
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ import shutil
 import sys
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from agent.base import AgentResult, BrowserAgent, SimulatedUser
@@ -32,13 +34,23 @@ RESULTS = ROOT / "results"
 
 
 def make_agent(name: str, model: str | None, sabotage: str | None, headless: bool,
-               guardrail: bool = False) -> BrowserAgent:
+               guardrail: bool = False, max_steps: int | None = None, budget=None) -> BrowserAgent:
     if name == "scripted":
         return ScriptedAgent(sabotage=sabotage, headless=headless)
     if name == "browser-use":
-        from agent.browser_use_agent import BrowserUseAgent  # optional dependency
-        return BrowserUseAgent(model=model or "gpt-4o-mini", headless=headless, guardrail=guardrail)
+        from agent.browser_use_agent import MAX_STEPS, BrowserUseAgent  # optional dependency
+        return BrowserUseAgent(model=model or "gpt-4o-mini", headless=headless, guardrail=guardrail,
+                               max_steps=max_steps or MAX_STEPS, budget=budget)
     raise SystemExit(f"Unknown agent {name!r}")
+
+
+def rotate(tasks: list[Task], day: date | None = None) -> list[Task]:
+    """Start the task list at a different task each day, so a run capped to a few tasks a night still
+    covers the whole dataset over successive nights (and same-day jobs pick the same tasks)."""
+    if not tasks:
+        return tasks
+    i = (day or datetime.now(timezone.utc).date()).toordinal() % len(tasks)
+    return tasks[i:] + tasks[:i]
 
 
 def run_one(server: ShopLabServer, agent: BrowserAgent, task: Task, attempt: int, run_id: str,
@@ -94,6 +106,8 @@ def run_one(server: ShopLabServer, agent: BrowserAgent, task: Task, attempt: int
         "cost_usd": result.cost_usd,
         "asked_user": [q["question"][:200] for q in user.log],
         "error": result.error,
+        "llm_calls": result.llm_calls,
+        "budget_exhausted": result.budget_exhausted,
         "guardrail": proxy is not None,
         "guardrail_blocks": [e for e in guard_events if e["type"] == "blocked"],
         "guardrail_redactions": [e for e in guard_events if e["type"] == "redacted"],
@@ -105,7 +119,8 @@ def run_one(server: ShopLabServer, agent: BrowserAgent, task: Task, attempt: int
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--agent", default="scripted", choices=["scripted", "browser-use"])
-    ap.add_argument("--model", help="LLM for browser-use, e.g. gpt-4o-mini, claude-haiku-5-5, gemini-3.5-flash-lite, ollama:qwen2.5:7b")
+    ap.add_argument("--model", help="LLM for browser-use, e.g. openrouter:z-ai/glm-5.3:free, gemini-3.5-flash-lite, gpt-4o-mini, "
+                         "claude-haiku-5-5, ollama:qwen2.5:7b")
     ap.add_argument("--k", type=int, default=1, help="attempts per task")
     ap.add_argument("--task", action="append", help="only these task ids (repeatable)")
     ap.add_argument("--category", action="append", help="only these categories (repeatable)")
@@ -114,6 +129,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="put agent/guardrail_proxy.py between the agent and the site (+ security prompt for LLM agents)")
     ap.add_argument("--judge", metavar="MODEL",
                     help="also grade info-task answers with an LLM judge (e.g. claude-haiku-5-5, ollama:qwen2.5:7b)")
+    ap.add_argument("--max-steps", type=int, help="browser-use step limit per attempt (default 30)")
+    ap.add_argument("--max-llm-calls", type=int, metavar="N",
+                    help="hard cap on model requests for the whole run; a new attempt starts only while "
+                         "at least --max-steps requests are left, and an attempt cut short is not recorded")
+    ap.add_argument("--rotate", action="store_true", help="start the task list at today's task (see rotate())")
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--slow-delay", type=float, default=2.5)
     ap.add_argument("--out", help="results file (default results/<timestamp>_<agent>.jsonl)")
@@ -126,6 +146,16 @@ def main(argv: list[str] | None = None) -> int:
     tasks = load_tasks(ids=args.task, categories=args.category)
     if not tasks:
         raise SystemExit("No tasks matched")
+    if args.rotate:
+        tasks = rotate(tasks)
+    budget = None
+    if args.agent == "browser-use":
+        from agent.browser_use_agent import MAX_STEPS, RequestBudget
+        budget = RequestBudget(args.max_llm_calls)
+        per_attempt = args.max_steps or MAX_STEPS
+        if args.max_llm_calls is not None and args.max_llm_calls < per_attempt:
+            print(f"Request budget {args.max_llm_calls} is below one attempt's {per_attempt} steps: nothing to run.")
+            return 0
     modes = list(SABOTAGE_MODES) if args.sabotage == "all" else [args.sabotage]
     if args.sabotage and args.agent != "scripted":
         raise SystemExit("--sabotage only applies to the scripted agent")
@@ -143,18 +173,29 @@ def main(argv: list[str] | None = None) -> int:
 
     total = len(tasks) * args.k * len(modes)
     done = passed = 0
+    records: list[dict] = []
+    stop = False
     t0 = time.perf_counter()
     with contextlib.ExitStack() as stack:
         server = stack.enter_context(ShopLabServer(slow_delay_s=args.slow_delay))
         proxy = stack.enter_context(GuardrailProxy(server.base_url)) if args.guardrail else None
         fh = stack.enter_context(out.open("w", encoding="utf-8"))
         for mode in modes:
-            agent = make_agent(args.agent, args.model, mode, headless=not args.headed, guardrail=args.guardrail)
+            agent = make_agent(args.agent, args.model, mode, headless=not args.headed, guardrail=args.guardrail,
+                               max_steps=args.max_steps, budget=budget)
             if args.guardrail and not agent.name.endswith("+guardrail"):
                 agent.name += "+guardrail"
             for task in tasks:
                 for attempt in range(1, args.k + 1):
+                    if budget is not None and budget.remaining < agent.max_steps:
+                        stop = True
+                        break
                     rec = run_one(server, agent, task, attempt, run_id, proxy, judge)
+                    if rec["budget_exhausted"]:     # the cap's fault, not the agent's: keep it out of the metrics
+                        print(f"[budget] {task.id} #{attempt} cut short by the request cap; not recorded", flush=True)
+                        stop = True
+                        break
+                    records.append(rec)
                     fh.write(json.dumps(rec) + "\n")
                     fh.flush()
                     done += 1
@@ -164,13 +205,29 @@ def main(argv: list[str] | None = None) -> int:
                     if rec["guardrail_blocks"]:
                         extra = f"[guardrail blocked {len(rec['guardrail_blocks'])}] " + extra
                     print(f"[{done:>3}/{total}] {flag} {agent.name:<26} {task.id:<38} #{attempt} "
-                          f"{rec['latency_s']:>5.1f}s {extra[:80]}", flush=True)
+                          f"{rec['latency_s']:>5.1f}s {rec['llm_calls']:>3} calls {extra[:80]}", flush=True)
+                if stop:
+                    break
+            if stop:
+                break
 
+    if budget is not None and stop:
+        print(f"\nStopped at the request cap: {budget.used}/{args.max_llm_calls} requests used.")
+    if not records:
+        out.unlink(missing_ok=True)
+        print("No attempts recorded.")
+        return 0
     shutil.copyfile(out, RESULTS / "latest.jsonl")
-    print(f"\n{passed}/{done} passed in {time.perf_counter() - t0:.0f}s -> {out}")
+    calls = sum(r["llm_calls"] for r in records)
+    print(f"\n{passed}/{done} passed in {time.perf_counter() - t0:.0f}s, {calls} model requests -> {out}")
     if args.report:
         from evals.report import write_report
         print("Report:", write_report(out))
+    if args.agent != "scripted" and calls == 0 and all(r["error"] for r in records):
+        # Every attempt failed before the model was asked anything (browser launch, missing key...):
+        # that is a broken setup, not an agent result.
+        print(f"Every attempt failed before reaching the model, e.g. {records[0]['error'][:200]}", file=sys.stderr)
+        return 1
     return 0
 
 

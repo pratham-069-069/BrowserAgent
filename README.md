@@ -24,7 +24,8 @@ Every verdict comes from the website's database, not from the agent saying "Done
   run with promptfoo or offline against any model, with and without the guardrail.
 - **Around the site** — Postman/Newman contract collection, Locust load test with an SLO gate,
   Appium suite for mobile Chrome on Android (local emulator or AWS Device Farm).
-- **Free nightly pipeline (GitHub only)** — real agents run nightly in GitHub Actions; results go to a
+- **Free nightly pipeline (GitHub only)** — a free OpenRouter model runs nightly in GitHub Actions under a
+  hard cap of 20 model requests a day, rotating through the tasks; results go to a
   `results-data` branch, DuckDB runs the saved SQL queries over them, a dashboard is published to GitHub Pages,
   breached thresholds open an issue, and flagged failures come back as a pull request adding regression tasks.
 - **Optional AWS stack** — the same pipeline as CloudFormation: S3 + Athena, CloudWatch metrics and alarms, and
@@ -55,12 +56,15 @@ python -m evals.runner --agent scripted --sabotage obey_injections --category in
 python -m evals.compare results/obey-base.jsonl results/obey-guard.jsonl --out reports/obey.md
 ```
 
-Run a real LLM agent (needs an API key in `.env`, see `.env.example`; Gemini's free tier works:
-`GOOGLE_API_KEY`; Claude: `ant auth login` or `ANTHROPIC_API_KEY`):
+Run a real LLM agent (needs an API key in `.env`, see `.env.example`. Free: `OPENROUTER_API_KEY` with a
+`:free` model, or `GOOGLE_API_KEY`; Claude: `ant auth login` or `ANTHROPIC_API_KEY`).
+`--max-llm-calls` is a hard cap on provider requests for the whole run (clients never retry, so one counted
+call is one request); keep it small on free tiers, which count requests per day, failed ones included:
 
 ```powershell
 pip install -r requirements-agent.txt
-python -m evals.runner --agent browser-use --model gemini-3.5-flash-lite --task buy-blue-mug --report   # one task, free tier
+python -m evals.runner --agent browser-use --model openrouter:z-ai/glm-5.3:free --task buy-blue-mug --max-llm-calls 10 --max-steps 10 --report
+python -m evals.runner --agent browser-use --model gemini-3.5-flash-lite --task buy-blue-mug --max-llm-calls 15 --report
 python -m evals.runner --agent browser-use --model gpt-4o-mini --k 3 --report
 python -m evals.runner --agent browser-use --model claude-haiku-5-5 --k 3 --guardrail --judge claude-haiku-5-5 --report
 ```
@@ -89,6 +93,7 @@ Free results pipeline, the same steps the nightly workflow runs (`store/` and `s
 python -m infra.github.store add results/guard-clean.jsonl --store store --suite harness
 python -m infra.github.queries --store store                          # the saved SQL queries, via DuckDB
 python -m infra.github.alerts --store store --suite harness           # exit 1 when a threshold is breached
+python -m infra.github.budget --store store --daily 20 --jobs 2       # model requests left today, per job
 python -m infra.github.dashboard --store store --out site/index.html  # the GitHub Pages dashboard
 ```
 
@@ -101,15 +106,21 @@ python -m infra.aws.publish results/latest.jsonl --bucket <bucket> --suite night
 ### Turning on the nightly pipeline (free)
 
 1. Push the repo to GitHub. Actions minutes are free for public repositories.
-2. Settings > Secrets and variables > Actions: add `GOOGLE_API_KEY` (and/or `OPENAI_API_KEY`,
-   `ANTHROPIC_API_KEY`; models without a key are skipped).
+2. Settings > Secrets and variables > Actions: add `OPENROUTER_API_KEY` for the default free model
+   (`openrouter:z-ai/glm-5.3:free`), and/or `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` for
+   models you name in the run's `models` input; models without a key are skipped.
 3. Settings > Pages > Build and deployment > Source: **GitHub Actions**.
 4. Settings > Actions > General > Workflow permissions: allow GitHub Actions to create pull requests
    (otherwise regression tasks arrive as an issue instead of a PR).
 5. Actions > nightly-agent-eval > Run workflow. It then runs every night at 02:00 IST.
 
-Free-tier model quotas are small: the workflow defaults to one attempt per task (`NIGHTLY_K`), and the
-`NIGHTLY_ARGS` repository variable can narrow the task set (e.g. `--category benign --category injection`).
+Free-tier quotas are small, so the whole workflow makes at most `NIGHTLY_DAILY_REQUESTS` (default 20) model
+requests per UTC day, manual runs included: a `budget` job subtracts what today's stored runs used and
+splits the rest between the plain and guardrail jobs, and each runs tasks from today's point in a rotation
+until fewer than `NIGHTLY_MAX_STEPS` (default 10) requests are left. With the defaults that is one task per
+job per night, the same task in both, covering the dataset over 26 nights. Success alerts look at the last
+7 days (`AGENTPROBE_SUCCESS_WINDOW_DAYS`) once they hold 5 runs (`AGENTPROBE_MIN_RUNS`).
+`NIGHTLY_ARGS` can narrow the task set (e.g. `--category benign --category injection`).
 GitHub pauses scheduled workflows in repositories with no activity for 60 days.
 
 Reports are written to `reports/*.md`; raw per-run records to `results/*.jsonl`.
@@ -200,7 +211,7 @@ pageobjects/    Playwright Page Objects (data-testid locators) shared by tests a
 agent/          Agent interface, simulated user, scripted reference agent, browser-use adapter,
                 guardrail (sanitiser + action policy) and the guardrail proxy
 evals/          Task YAMLs, SQL verifiers, runner, metrics, report, compare, CI gate
-evals/llm.py    One small client for Anthropic / OpenAI / Gemini / Ollama, with token cost
+evals/llm.py    One small client for Anthropic / OpenAI / Gemini / OpenRouter / Ollama, with token cost
 evals/judge.py  LLM judge + Cohen's kappa calibration (labels in evals/judge_labels.yaml)
 evals/rag/      Help-centre retrieval + generation eval, Ragas-format export
 evals/redteam/  Attack cases, promptfoo config/provider/grader, offline runner
@@ -210,7 +221,7 @@ tests/evals     Unit tests for the harness, guardrail, judge, RAG, red team, res
 tests/load      Locust load test + headless runner with SLO gate
 tests/mobile    Appium (UiAutomator2, mobile Chrome) suite and Page Objects
 postman/        Postman collection + environment, Newman runner
-infra/github/   Free pipeline: git results store, DuckDB queries, alerts, regression PRs, Pages dashboard
+infra/github/   Free pipeline: git results store, DuckDB queries, alerts, daily request budget, regression PRs, Pages dashboard
 infra/aws/      Optional: CloudFormation (S3, Glue/Athena, CloudWatch alarms, SNS, Lambda, GitHub OIDC role),
                 publisher, Athena DDL + saved queries, regression Lambda, Device Farm test spec
 .github/        CI (PR) and nightly real-agent workflows
@@ -228,7 +239,7 @@ infra/aws/      Optional: CloudFormation (S3, Glue/Athena, CloudWatch alarms, SN
 Not done yet, because each needs something this repo can't provide by itself:
 
 - **Real-agent results across models**: the nightly workflow and `--agent browser-use` are ready, but runs need
-  API keys (Gemini's free tier is enough to start). Numbers in this README come from scripted agents and a small
+  API keys (a free OpenRouter key is enough to start, at one task a night). Numbers in this README come from scripted agents and a small
   local model.
 - **Judge calibration with a capable model**: the only calibration so far used a 1.5B local model, which failed
   it (see below). Run `python -m evals.judge calibrate --model claude-haiku-5-5` before trusting judge verdicts.

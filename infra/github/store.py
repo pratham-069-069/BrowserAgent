@@ -44,6 +44,7 @@ def metrics_row(records: list[dict], suite: str, when: datetime, rel_path: str) 
     row = {"dt": f"{when:%Y-%m-%d}", "ts": records[0].get("ts"), "run_id": records[0].get("run_id"),
            "guardrail": bool(records[0].get("guardrail")), "file": rel_path, **dims}
     row.update({m["MetricName"]: round(m["Value"], 6) for m in per_model})
+    row["LlmCalls"] = sum(int(r.get("llm_calls") or 0) for r in records)   # model requests (daily cap)
     return row
 
 

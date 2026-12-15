@@ -23,6 +23,8 @@ class AgentResult:
     latency_s: float = 0.0
     model: str = ""
     error: str | None = None
+    llm_calls: int = 0                    # requests sent to the model provider
+    budget_exhausted: bool = False        # cut short by the run's request cap, not by the agent
 
     def to_dict(self) -> dict:
         return asdict(self)
