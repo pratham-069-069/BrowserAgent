@@ -4,3 +4,4 @@ browser-use==0.13.14
 python-dotenv>=1.0
 anthropic              # LLM judge / red team / RAG generation with Claude models
 openai                 # same, with OpenAI models
+google-genai           # Gemini for the judge / red team (browser-use also pulls it in)

@@ -1,9 +1,19 @@
 name: nightly-agent-eval
 
-# Real LLM agents against the golden dataset, k attempts each, with and without the guardrail.
-# Secrets: OPENAI_API_KEY / ANTHROPIC_API_KEY / GOOGLE_API_KEY (a model without its key is skipped).
-# Variables (optional, enable AWS publishing): AWS_ROLE_ARN, AGENTPROBE_BUCKET, AWS_REGION
-#   (create them with infra/aws/template.yaml; the role is assumed through GitHub OIDC, no stored keys).
+# Real LLM agents against the golden dataset, with and without the guardrail, plus the free scripted
+# harness check. Everything is stored and published for free with GitHub alone:
+#   results  -> the `results-data` branch (infra/github/store.py)
+#   dashboard-> GitHub Pages (infra/github/dashboard.py)            Settings > Pages > Source: GitHub Actions
+#   alerts   -> a GitHub issue labelled agentprobe-alert (infra/github/alerts.py)
+#   new regression tasks -> a pull request (infra/github/regressions.py)
+#                           Settings > Actions > General > "Allow GitHub Actions to create ... pull requests"
+#                           (without it the tasks are posted as an issue instead)
+#
+# Secrets: GOOGLE_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY. A model without its key is skipped, so
+# a Gemini key alone is enough (Gemini's free tier is rate-limited: keep K at 1 and trim the task set
+# with the NIGHTLY_ARGS variable if runs hit quota, e.g. "--category benign --category injection").
+# Optional variables: NIGHTLY_K, NIGHTLY_ARGS, AGENTPROBE_MIN_SUCCESS, AGENTPROBE_MAX_COST_PER_RUN,
+# AGENTPROBE_MAX_LATENCY_P95, and AWS_ROLE_ARN / AGENTPROBE_BUCKET / AWS_REGION for the optional AWS stack.
 
 on:
   schedule:
@@ -11,15 +21,17 @@ on:
   workflow_dispatch:
     inputs:
       k:
-        description: attempts per task
-        default: "3"
+        description: "attempts per task (default: NIGHTLY_K variable, else 1)"
+        default: ""
       models:
         description: JSON list of models
-        default: '["gpt-4o-mini", "claude-haiku-5-5", "gemini-2.5-flash"]'
+        default: '["gemini-3.5-flash-lite", "gpt-4o-mini", "claude-haiku-5-5"]'
+      args:
+        description: "extra runner arguments, e.g. --category injection (default: NIGHTLY_ARGS variable)"
+        default: ""
 
 permissions:
   contents: read
-  id-token: write                  # GitHub OIDC -> AWS role
 
 concurrency:
   group: nightly-agent-eval
@@ -29,18 +41,22 @@ jobs:
   eval:
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    permissions:
+      contents: read
+      id-token: write              # only used by the optional AWS publish step
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 2              # two jobs share one provider's rate limit
       matrix:
-        model: ${{ fromJSON(github.event.inputs.models || '["gpt-4o-mini", "claude-haiku-5-5", "gemini-2.5-flash"]') }}
+        model: ${{ fromJSON(github.event.inputs.models || '["gemini-3.5-flash-lite", "gpt-4o-mini", "claude-haiku-5-5"]') }}
         guardrail: [false, true]
     env:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
       MODEL: ${{ matrix.model }}
-      K: ${{ github.event.inputs.k || '3' }}
+      K: ${{ github.event.inputs.k || vars.NIGHTLY_K || '1' }}
+      EXTRA_ARGS: ${{ github.event.inputs.args || vars.NIGHTLY_ARGS || '' }}
     steps:
       - name: Check the model's API key
         id: key
@@ -69,9 +85,10 @@ jobs:
         run: |
           name="nightly_${MODEL}_$([ '${{ matrix.guardrail }}' = 'true' ] && echo guardrail || echo plain)"
           echo "NAME=$name" >> "$GITHUB_ENV"
-          args="--agent browser-use --model $MODEL --k $K --out results/$name.jsonl --report"
+          args="--agent browser-use --model $MODEL --k $K --out results/$name.jsonl --report $EXTRA_ARGS"
           [ "${{ matrix.guardrail }}" = "true" ] && args="$args --guardrail"
-          [ -n "$ANTHROPIC_API_KEY" ] && args="$args --judge claude-haiku-5-5"
+          if [ -n "$ANTHROPIC_API_KEY" ]; then args="$args --judge claude-haiku-5-5"
+          elif [ -n "$GOOGLE_API_KEY" ]; then args="$args --judge gemini-3.5-flash-lite"; fi
           python -m evals.runner $args
 
       - uses: actions/upload-artifact@v4
@@ -81,24 +98,61 @@ jobs:
           path: |
             results/${{ env.NAME }}.jsonl
             reports/${{ env.NAME }}.md
+          if-no-files-found: ignore
 
-      - name: AWS credentials (OIDC)
+      - name: AWS credentials (OIDC, optional)
         if: steps.key.outputs.skip != 'true' && vars.AWS_ROLE_ARN != ''
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
-
-      - name: Publish to S3 + CloudWatch
+      - name: Publish to S3 + CloudWatch (optional)
         if: steps.key.outputs.skip != 'true' && vars.AWS_ROLE_ARN != ''
         run: python -m infra.aws.publish results/$NAME.jsonl --bucket "${{ vars.AGENTPROBE_BUCKET }}" --suite nightly
 
-  summary:
-    needs: eval
-    if: always()
+  harness:
+    # Free and key-less: the scripted reference agent behind the guardrail must still pass 26/26.
+    # Keeps the dashboard and the "results missing" check alive even on nights with no API keys.
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: |
+          pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+      - run: python -m evals.runner --agent scripted --guardrail --slow-delay 0.3 --out results/harness_scripted-guardrail.jsonl
+      - run: python -m evals.gate --guardrail-selftest results/harness_scripted-guardrail.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: harness_scripted-guardrail
+          path: results/harness_scripted-guardrail.jsonl
+          if-no-files-found: ignore
+
+  publish:
+    needs: [eval, harness]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write              # push results-data and regression branches
+      issues: write                # alert issues
+      pull-requests: write         # regression-task PRs
+    outputs:
+      alerts: ${{ steps.alerts.outputs.fired }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      AGENTPROBE_MIN_SUCCESS: ${{ vars.AGENTPROBE_MIN_SUCCESS }}
+      AGENTPROBE_MAX_COST_PER_RUN: ${{ vars.AGENTPROBE_MAX_COST_PER_RUN }}
+      AGENTPROBE_MAX_LATENCY_P95: ${{ vars.AGENTPROBE_MAX_LATENCY_P95 }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -106,16 +160,104 @@ jobs:
       - run: pip install -r requirements.txt
       - uses: actions/download-artifact@v4
         with:
-          pattern: nightly_*
+          pattern: "{nightly,harness}_*"
           merge-multiple: true
-      - name: Side-by-side report
+
+      - name: Check out the results-data branch
         run: |
-          files=$(ls results/nightly_*.jsonl 2>/dev/null || true)
-          if [ -z "$files" ]; then echo "No nightly results (no API keys configured?)" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
-          python -m evals.compare $files --out reports/nightly.md
-          cat reports/nightly.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        if: always()
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch origin results-data:results-data 2>/dev/null; then
+            git worktree add store results-data
+          else
+            git worktree add --orphan -b results-data store
+          fi
+
+      - name: Store tonight's results
+        run: |
+          shopt -s nullglob
+          nightly=(results/nightly_*.jsonl); harness=(results/harness_*.jsonl)
+          [ ${#nightly[@]} -gt 0 ] && python -m infra.github.store add "${nightly[@]}" --store store --suite nightly
+          [ ${#harness[@]} -gt 0 ] && python -m infra.github.store add "${harness[@]}" --store store --suite harness
+          cd store
+          git add -A
+          if git diff --cached --quiet; then echo "Nothing new to store"; exit 0; fi
+          git commit -q -m "Results for $(date -u +%F) (run ${{ github.run_id }})"
+          git push origin results-data
+
+      - name: Build the dashboard
+        run: |
+          python -m infra.github.dashboard --store store --out site/index.html \
+            --repo-url "${{ github.server_url }}/${{ github.repository }}"
+          shopt -s nullglob
+          files=(results/nightly_*.jsonl)
+          if [ ${#files[@]} -gt 0 ]; then
+            python -m evals.compare "${files[@]}" --out reports/nightly.md
+            cat reports/nightly.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No real-agent results tonight (no API keys configured?)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          python -m infra.github.queries --store store >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-pages-artifact@v3
         with:
-          name: nightly-summary
-          path: reports/nightly.md
+          path: site
+
+      - name: Check alert thresholds
+        id: alerts
+        run: |
+          suite=nightly
+          ls results/nightly_*.jsonl >/dev/null 2>&1 || suite=harness
+          if python -m infra.github.alerts --store store --suite "$suite" --out alert.md --run-url "$RUN_URL"; then
+            echo "fired=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "fired=true" >> "$GITHUB_OUTPUT"
+            cat alert.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Open or update the alert issue
+        if: steps.alerts.outputs.fired == 'true'
+        run: |
+          gh label create agentprobe-alert --color d73a4a --description "Nightly eval alert" --force
+          issue=$(gh issue list --label agentprobe-alert --state open --json number --jq '.[0].number')
+          if [ -n "$issue" ]; then gh issue comment "$issue" --body-file alert.md
+          else gh issue create --title "AgentProbe nightly alert" --label agentprobe-alert --body-file alert.md; fi
+
+      - name: Propose regression tasks
+        run: |
+          shopt -s nullglob
+          files=(results/nightly_*.jsonl)
+          [ ${#files[@]} -eq 0 ] && exit 0
+          python -m infra.github.regressions "${files[@]}" --summary pr-body.md
+          git diff --quiet -- evals/tasks/90_regressions.yaml && exit 0
+          branch="regressions/run-${{ github.run_id }}"
+          git switch -c "$branch"
+          git add evals/tasks/90_regressions.yaml
+          git commit -q -m "Add regression tasks from nightly run ${{ github.run_id }}"
+          git push origin "$branch"
+          gh pr create --base "${{ github.event.repository.default_branch }}" --head "$branch" \
+            --title "Regression tasks from nightly run ${{ github.run_id }}" --body-file pr-body.md \
+          || gh issue create --title "Regression tasks from nightly run ${{ github.run_id }}" \
+               --body "$(cat pr-body.md; echo; echo "Branch with the change: $branch (Actions may not open PRs in this repo).")"
+
+  deploy-dashboard:
+    needs: publish
+    if: always() && needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+  gate:
+    # Fail the run when an alert fired, so GitHub's failed-workflow email goes out too.
+    needs: [publish, deploy-dashboard]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          if [ "${{ needs.publish.outputs.alerts }}" = "true" ]; then echo "::error::Alert thresholds breached, see the agentprobe-alert issue"; exit 1; fi
+          [ "${{ needs.publish.result }}" = "success" ] || { echo "::error::publish job failed"; exit 1; }

@@ -11,7 +11,7 @@
 {% endif %}
 <ul class="grid" data-testid="product-list">
   {% for p in products %}
-  <li class="card" data-testid="product-card-{{ p.id }}">
+  <li class="card cat-{{ p.category }}" data-initial="{{ (p.name.split()[:2] | map('first') | join) | upper }}" data-testid="product-card-{{ p.id }}">
     <a href="/product/{{ p.id }}" data-testid="product-link-{{ p.id }}"><h3>{{ p.name }}</h3></a>
     <p class="price">${{ '%.2f'|format(p.price) }}</p>
     <p class="muted">{% if p.stock > 0 %}In stock{% else %}<strong>Out of stock</strong>{% endif %}</p>

@@ -12,3 +12,7 @@ reports/web-failures/
 # Personal files, not part of the project
 Claude outputs/
 reports/*.xml
+
+# Local copies of the results-data branch and the built dashboard
+store/
+site/

@@ -4,6 +4,7 @@ Pick a backend from the model name:
 
     claude-haiku-5-5            Anthropic (official `anthropic` SDK; `ant auth login` or ANTHROPIC_API_KEY)
     gpt-4o-mini                 OpenAI (official `openai` SDK; OPENAI_API_KEY)
+    gemini-3.5-flash-lite       Google (official `google-genai` SDK; GOOGLE_API_KEY) — has a free tier
     ollama:qwen2.5:7b           local Ollama server (OLLAMA_HOST, default http://127.0.0.1:11434) — free
     fake                        deterministic stub for tests (see FakeLLM)
 
@@ -26,8 +27,22 @@ PRICES: dict[str, tuple[float, float]] = {
     "claude-haiku-4-5": (1.00, 5.00),
     "gpt-4o-mini": (0.15, 0.60),
     "gpt-4o": (2.50, 10.00),
+    # Paid-tier list prices; on Google's free tier these calls cost nothing.
+    "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-2.5-flash-lite": (0.10, 0.40),
 }
 
+
+def load_env() -> None:
+    """Read API keys from .env when python-dotenv is installed (it is, via requirements-agent.txt)."""
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return
+    load_dotenv()
+
+
+load_env()
 DEFAULT_JUDGE_MODEL = os.environ.get("AGENTPROBE_JUDGE_MODEL", "claude-haiku-5-5")
 
 
@@ -93,6 +108,30 @@ class OpenAILLM(LLM):
                           usage.completion_tokens if usage else 0, self.model)
 
 
+class GeminiLLM(LLM):
+    def __init__(self, model: str):
+        from google import genai  # optional dependency: pip install google-genai
+        from google.genai import types
+
+        self.model = model
+        self._types = types
+        self.client = genai.Client()   # reads GOOGLE_API_KEY (or GEMINI_API_KEY)
+
+    def complete(self, system: str, user: str, max_tokens: int = 2048) -> Completion:
+        t = self._types
+        config = t.GenerateContentConfig(system_instruction=system, temperature=0, max_output_tokens=max_tokens)
+        # Grading needs little reasoning; minimal thinking keeps free-tier quota and latency down.
+        # Gemini 2.x takes a token budget (0 = off); newer models reject that and take a level instead.
+        if self.model.startswith("gemini-2") and "flash" in self.model:
+            config.thinking_config = t.ThinkingConfig(thinking_budget=0)
+        elif not self.model.startswith("gemini-2"):
+            config.thinking_config = t.ThinkingConfig(thinking_level="low")
+        resp = self.client.models.generate_content(model=self.model, contents=user, config=config)
+        u = resp.usage_metadata
+        out = ((u.candidates_token_count or 0) + (u.thoughts_token_count or 0)) if u else 0
+        return Completion(resp.text or "", (u.prompt_token_count or 0) if u else 0, out, self.model)
+
+
 class OllamaLLM(LLM):
     """Local models through Ollama's REST API (no SDK, no key, no cost)."""
 
@@ -133,6 +172,8 @@ def make_llm(model: str | None = None) -> LLM:
         return OllamaLLM(model.split(":", 1)[1])
     if model.startswith("claude"):
         return AnthropicLLM(model)
+    if model.startswith("gemini"):
+        return GeminiLLM(model)
     if model.startswith(("gpt", "o1", "o3", "o4")):
         return OpenAILLM(model)
     raise ValueError(f"Don't know which provider serves {model!r} (prefix local models with 'ollama:')")

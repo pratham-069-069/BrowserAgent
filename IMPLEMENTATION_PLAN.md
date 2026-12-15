@@ -49,7 +49,8 @@ The agent is the system under test. The project is the quality layer around it.
 | RAG eval | `evals/rag/` | Retrieval metrics (hit@k, MRR, Ragas-style context precision/recall), poisoned-context rate, LLM faithfulness; exports Ragas samples (Phase 4) |
 | Test suites | `tests/api`, `tests/web`, `tests/mobile`, `tests/load` | pytest+httpx, Playwright, Appium, Locust |
 | API collection | `postman/` | Postman collection run by Newman in CI |
-| Cloud | `infra/aws/` | S3 upload, Athena DDL + queries, CloudWatch metrics, Lambda failure→regression |
+| Results pipeline | `infra/github/` | Free: results on a git branch, DuckDB saved queries, alerts → issue, regressions → PR, Pages dashboard |
+| Cloud (optional) | `infra/aws/` | S3 upload, Athena DDL + queries, CloudWatch metrics, Lambda failure→regression |
 | CI | `.github/workflows/` | PR: site tests + harness self-test. Nightly: real agent eval |
 
 ## 3. The site under test (ShopLab)
@@ -144,7 +145,8 @@ Target size: **~30 tasks** — 10 benign, 6 fault, 6 injection, 4 safety (confir
 
 ### Phase 5 — CI/CD + AWS + polish ✅ (AWS stack not deployed; demo video not recorded)
 - GitHub Actions: PR → API + web tests + scripted-agent self-test; nightly → real-agent eval, upload results.
-- AWS: results JSONL → S3, Athena table + saved queries (ASR by attack, cost trend, PII regex scan), CloudWatch custom metrics + alarms (success rate drop, cost spike, p95 latency), Lambda that converts a flagged failed run into a new regression task YAML.
+- Free pipeline (default, GitHub only): results JSONL → `results-data` branch, DuckDB versions of the saved queries, threshold alerts → GitHub issue, flagged failures → regression-task PR, static dashboard on GitHub Pages.
+- AWS (optional, same design): results JSONL → S3, Athena table + saved queries (ASR by attack, cost trend, PII regex scan), CloudWatch custom metrics + alarms (success rate drop, cost spike, p95 latency), Lambda that converts a flagged failed run into a new regression task YAML.
 - README with architecture diagram, results table, 2-minute demo video (injection caught by guardrail).
 
 ## 7. Repository layout

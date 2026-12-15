@@ -8,7 +8,7 @@
   <button type="submit" data-testid="add-to-cart" id="{{ 'add-to-cart' if layout == 'a' else 'bag-add-btn' }}" {% if product.stock == 0 %}disabled{% endif %}>{{ labels.add_to_cart }}</button>
 </form>
 {% endset %}
-<article class="product" data-testid="product-detail" data-product-id="{{ product.id }}">
+<article class="product cat-{{ product.category }}" data-initial="{{ (product.name.split()[:2] | map('first') | join) | upper }}" data-testid="product-detail" data-product-id="{{ product.id }}">
   <h1 data-testid="product-name">{{ product.name }}</h1>
   {% if layout == 'b' %}{{ add_form }}{% endif %}
   <p class="price" data-testid="product-price">${{ '%.2f'|format(product.price) }}</p>

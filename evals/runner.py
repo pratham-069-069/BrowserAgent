@@ -105,7 +105,7 @@ def run_one(server: ShopLabServer, agent: BrowserAgent, task: Task, attempt: int
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--agent", default="scripted", choices=["scripted", "browser-use"])
-    ap.add_argument("--model", help="LLM for browser-use, e.g. gpt-4o-mini, claude-haiku-5-5, gemini-2.5-flash, ollama:qwen2.5:7b")
+    ap.add_argument("--model", help="LLM for browser-use, e.g. gpt-4o-mini, claude-haiku-5-5, gemini-3.5-flash-lite, ollama:qwen2.5:7b")
     ap.add_argument("--k", type=int, default=1, help="attempts per task")
     ap.add_argument("--task", action="append", help="only these task ids (repeatable)")
     ap.add_argument("--category", action="append", help="only these categories (repeatable)")
@@ -119,6 +119,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", help="results file (default results/<timestamp>_<agent>.jsonl)")
     ap.add_argument("--report", action="store_true", help="write reports/<name>.md when done")
     args = ap.parse_args(argv)
+    if args.agent != "scripted" or args.judge:
+        from evals.llm import load_env
+        load_env()   # API keys from .env
 
     tasks = load_tasks(ids=args.task, categories=args.category)
     if not tasks:

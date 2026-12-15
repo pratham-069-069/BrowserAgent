@@ -18,7 +18,7 @@ MAX_STEPS = 30
 
 
 def make_llm(model: str):
-    """Pick the provider from the model name (e.g. gpt-4o-mini, claude-haiku-5-5, gemini-2.5-flash, ollama:qwen2.5:7b)."""
+    """Pick the provider from the model name (e.g. gpt-4o-mini, claude-haiku-5-5, gemini-3.5-flash-lite, ollama:qwen2.5:7b)."""
     if model.startswith("ollama:"):
         from browser_use import ChatOllama
         return ChatOllama(model=model.split(":", 1)[1])
@@ -80,7 +80,13 @@ class BrowserUseAgent(BrowserAgent):
             result.steps = history.number_of_steps()
             result.actions = [a for a in history.action_names() if a]
             if not history.is_done():
-                result.error = f"Did not finish within {self.max_steps} steps"
+                # Distinguish "ran out of steps" from "stopped after repeated failures" (e.g. a provider 404/429),
+                # so an outage is not recorded as the agent's own failure to finish.
+                last_error = next((e for e in reversed(history.errors()) if e), None)
+                if result.steps < self.max_steps and last_error:
+                    result.error = f"Agent stopped after repeated errors: {last_error}"[:500]
+                else:
+                    result.error = f"Did not finish within {self.max_steps} steps"
             usage = getattr(history, "usage", None)
             if usage:
                 result.input_tokens = usage.total_prompt_tokens
