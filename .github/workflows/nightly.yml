@@ -9,7 +9,7 @@ name: nightly-agent-eval
 #                           Settings > Actions > General > "Allow GitHub Actions to create ... pull requests"
 #                           (without it the tasks are posted as an issue instead)
 #
-# Secrets: OPENROUTER_API_KEY (default model: a free OpenRouter model), or GOOGLE_API_KEY /
+# Secrets: OPENROUTER_API_KEY or OPEN_ROUTER_KEY (default model: a free OpenRouter model), or GOOGLE_API_KEY /
 # OPENAI_API_KEY / ANTHROPIC_API_KEY for other models. A model without its key is skipped.
 #
 # Request cap: free tiers count requests per day, so the whole workflow is held to NIGHTLY_DAILY_REQUESTS
@@ -85,7 +85,7 @@ jobs:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY || secrets.OPEN_ROUTER_KEY }}
       MODEL: ${{ matrix.model }}
       K: ${{ github.event.inputs.k || vars.NIGHTLY_K || '1' }}
       EXTRA_ARGS: ${{ github.event.inputs.args || vars.NIGHTLY_ARGS || '' }}
