@@ -65,13 +65,27 @@ def make_llm(model: str):
     return ChatOpenAI(model=model, temperature=0, max_retries=0)
 
 
-def metered(llm, budget: RequestBudget):
-    """Count (and cap) every request browser-use makes through this model object."""
+def is_rate_limited(exc: BaseException) -> bool:
+    return getattr(exc, "status_code", None) == 429 or "429" in str(exc)[:200]
+
+
+def metered(llm, budget: RequestBudget, rate_limit_retries: int = 2, backoff_s: float = 20.0):
+    """Count (and cap) every request browser-use makes through this model object.
+
+    Free endpoints often answer 429 when busy, and browser-use's own failure loop would retry at once and
+    give up after a few seconds. Here a 429 waits (20 s, then 40 s) before trying again; each retry is
+    still a counted request, so the cap holds."""
     send = llm.ainvoke
 
     async def ainvoke(messages, output_format=None, **kwargs):
-        budget.take()
-        return await send(messages, output_format, **kwargs)
+        for attempt in range(rate_limit_retries + 1):
+            budget.take()
+            try:
+                return await send(messages, output_format, **kwargs)
+            except Exception as exc:  # noqa: BLE001
+                if attempt == rate_limit_retries or not is_rate_limited(exc):
+                    raise
+                await asyncio.sleep(backoff_s * 2 ** attempt)
 
     object.__setattr__(llm, "ainvoke", ainvoke)
     return llm

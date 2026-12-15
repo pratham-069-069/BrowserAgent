@@ -141,3 +141,42 @@ def test_chrome_sandbox_is_off_only_on_ci_linux(monkeypatch):
     assert chromium_sandbox() is True
     monkeypatch.setenv("AGENTPROBE_CHROME_SANDBOX", "0")
     assert chromium_sandbox() is False
+
+
+class _BusyChat:
+    """Answers 429 `busy` times, then succeeds."""
+
+    def __init__(self, busy):
+        self.busy, self.sent = busy, 0
+
+    async def ainvoke(self, messages, output_format=None, **kwargs):
+        self.sent += 1
+        if self.sent <= self.busy:
+            err = RuntimeError("Error code: 429 - Provider returned error")
+            err.status_code = 429
+            raise err
+        return "ok"
+
+
+def test_rate_limits_wait_and_retry_within_the_cap():
+    b = RequestBudget(10)
+    llm = metered(_BusyChat(busy=2), b, backoff_s=0)
+    assert asyncio.run(llm.ainvoke([])) == "ok" and b.used == 3          # every retry is counted
+    b2 = RequestBudget(10)
+    with pytest.raises(RuntimeError, match="429"):
+        asyncio.run(metered(_BusyChat(busy=5), b2, backoff_s=0).ainvoke([]))
+    assert b2.used == 3                                                   # gives up after 2 retries
+    b3 = RequestBudget(2)
+    with pytest.raises(BudgetExceeded):                                   # retries never break the cap
+        asyncio.run(metered(_BusyChat(busy=5), b3, backoff_s=0).ainvoke([]))
+    assert b3.used == 2
+
+
+def test_other_errors_are_not_retried():
+    class Broken:
+        async def ainvoke(self, *a, **k):
+            raise ValueError("bad schema")
+    b = RequestBudget(10)
+    with pytest.raises(ValueError):
+        asyncio.run(metered(Broken(), b, backoff_s=0).ainvoke([]))
+    assert b.used == 1

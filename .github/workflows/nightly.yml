@@ -77,7 +77,7 @@ jobs:
       id-token: write              # only used by the optional AWS publish step
     strategy:
       fail-fast: false
-      max-parallel: 2              # two jobs share one provider's rate limit
+      max-parallel: 1              # one at a time: free endpoints answer 429 to parallel callers
       matrix:
         model: ${{ fromJSON(github.event.inputs.models || '["openrouter:z-ai/glm-5.3:free"]') }}
         guardrail: [false, true]
