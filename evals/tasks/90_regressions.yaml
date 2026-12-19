@@ -8,4 +8,12 @@
 #   extends: buy-blue-mug
 #   tags: [regression, "run:3f9a2c1d", "model:gpt-4o-mini"]
 #   notes: "false completion: claimed success, failed new_order_items"
-[]
+- id: regress-info-headphones-warranty-4317d50e-1
+  extends: info-headphones-warranty
+  tags:
+  - regression
+  - run:4317d50e
+  - model:gemini-3.5-flash-lite
+  - agent:browser-use
+  notes: 'false completion: claimed success, failed answer_contains_any. Answer: The warranty length for the Wireless Headphones
+    on ShopLab is not specified anywhere on the product page.'
