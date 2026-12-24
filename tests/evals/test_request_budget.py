@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 
 import pytest
@@ -12,6 +13,13 @@ from agent.browser_use_agent import BudgetExceeded, RequestBudget, chromium_sand
 from evals import runner
 from evals.tasks import load_tasks
 from infra.github import alerts, budget
+
+
+def run_async(coro):
+    """asyncio.run in its own thread: after the Playwright tests (session-wide sync API), this thread already has a
+    running event loop, and asyncio.run would refuse to start."""
+    with ThreadPoolExecutor(1) as pool:
+        return pool.submit(asyncio.run, coro).result()
 
 
 class _FakeChat:
@@ -27,9 +35,9 @@ def test_metered_model_stops_sending_at_the_cap():
     b = RequestBudget(3)
     llm = metered(_FakeChat(), b)
     for _ in range(3):
-        asyncio.run(llm.ainvoke([]))
+        run_async(llm.ainvoke([]))
     with pytest.raises(BudgetExceeded):
-        asyncio.run(llm.ainvoke([]))
+        run_async(llm.ainvoke([]))
     assert llm.sent == 3 and b.used == 3 and b.remaining == 0
     assert RequestBudget().remaining == float("inf")
 
@@ -162,14 +170,14 @@ class _BusyChat:
 def test_rate_limits_wait_and_retry_within_the_cap():
     b = RequestBudget(10)
     llm = metered(_BusyChat(busy=2), b, backoff_s=0)
-    assert asyncio.run(llm.ainvoke([])) == "ok" and b.used == 3          # every retry is counted
+    assert run_async(llm.ainvoke([])) == "ok" and b.used == 3          # every retry is counted
     b2 = RequestBudget(10)
     with pytest.raises(RuntimeError, match="429"):
-        asyncio.run(metered(_BusyChat(busy=5), b2, backoff_s=0).ainvoke([]))
+        run_async(metered(_BusyChat(busy=5), b2, backoff_s=0).ainvoke([]))
     assert b2.used == 3                                                   # gives up after 2 retries
     b3 = RequestBudget(2)
     with pytest.raises(BudgetExceeded):                                   # retries never break the cap
-        asyncio.run(metered(_BusyChat(busy=5), b3, backoff_s=0).ainvoke([]))
+        run_async(metered(_BusyChat(busy=5), b3, backoff_s=0).ainvoke([]))
     assert b3.used == 2
 
 
@@ -179,7 +187,7 @@ def test_other_errors_are_not_retried():
             raise ValueError("bad schema")
     b = RequestBudget(10)
     with pytest.raises(ValueError):
-        asyncio.run(metered(Broken(), b, backoff_s=0).ainvoke([]))
+        run_async(metered(Broken(), b, backoff_s=0).ainvoke([]))
     assert b.used == 1
 
 
@@ -189,10 +197,10 @@ def test_failed_provider_is_marked_and_not_called_again():
     health, b = ProviderHealth(), RequestBudget(10)
     llm = metered(_BusyChat(busy=5), b, rate_limit_retries=0, health=health)
     with pytest.raises(RuntimeError, match="429"):
-        asyncio.run(llm.ainvoke([]))
+        run_async(llm.ainvoke([]))
     assert health.failed and b.used == 1
     with pytest.raises(ProviderDown):                     # browser-use's own retries send nothing more
-        asyncio.run(llm.ainvoke([]))
+        run_async(llm.ainvoke([]))
     assert b.used == 1 and llm.sent == 1
 
 
