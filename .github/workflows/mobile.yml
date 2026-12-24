@@ -4,7 +4,7 @@ name: mobile
 on:
   workflow_dispatch:
   push:
-    branches: [main, finish-agentprobe]
+    branches: [main]
     paths: ["tests/mobile/**", "requirements-mobile.txt", ".github/workflows/mobile.yml"]
 
 permissions:
