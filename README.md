@@ -23,7 +23,7 @@ Every verdict comes from the website's database, not from the agent saying "Done
 - **Red team** — single-step attack cases (planted, reworded and direct) against the agent's decision policy,
   run with promptfoo or offline against any model, with and without the guardrail.
 - **Around the site** — Postman/Newman contract collection, Locust load test with an SLO gate,
-  Appium suite for mobile Chrome on Android (local emulator or AWS Device Farm).
+  Appium suite for mobile Chrome, run on an Android emulator in GitHub Actions (`mobile.yml`).
 - **Free nightly pipeline (GitHub only)** — a free OpenRouter model (Gemini when OpenRouter fails) runs nightly
   in GitHub Actions under a hard cap of 30 model requests a day, rotating through the tasks; results go to a
   `results-data` branch, DuckDB runs the saved SQL queries over them, a dashboard is published to GitHub Pages,
@@ -250,12 +250,11 @@ infra/aws/      Optional: CloudFormation (S3, Glue/Athena, CloudWatch alarms, SN
 
 Not done yet, because each needs something this repo can't provide by itself:
 
-- **Real-agent results across models**: the nightly workflow and `--agent browser-use` are ready, but runs need
-  API keys (a free OpenRouter key is enough to start, at one task a night). Numbers in this README come from scripted agents and a small
-  local model.
+- **Real-agent results across models**: the nightly workflow and `--agent browser-use` are ready, but the free quota
+  allows only one or two tasks a night, so one model (Gemini 3.5 Flash-Lite) has a few graded attempts so far. Numbers in
+  this README come from scripted agents and a small local model; the live ones are on the dashboard.
 - **Judge calibration with a capable model**: the only calibration so far used a 1.5B local model, which failed
-  it (see below). Run `python -m evals.judge calibrate --model claude-haiku-5-5` before trusting judge verdicts.
-- **Appium on a device**: the suite is written and its selectors were checked with Playwright phone emulation,
-  but it has not run on an Android emulator or Device Farm.
+  it (see above). A Gemini calibration is part-way (13 of 51 answers); finish it over a few days with
+  `python -m evals.judge calibrate --model gemini-3.5-flash-lite --max-requests 10` before trusting judge verdicts.
 - **AWS (optional)**: the template passes `cfn-lint` and the publish/Lambda logic is unit-tested; the stack has not
   been deployed. The free GitHub pipeline covers the same ground.

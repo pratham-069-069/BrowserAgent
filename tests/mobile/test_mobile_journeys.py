@@ -8,7 +8,7 @@ def test_home_fits_a_phone_screen(phone):
     phone.open("/")
     assert phone.viewport_width() < 600, "not a phone-sized viewport"
     assert not phone.has_horizontal_overflow()
-    assert phone.exists("search-input") and phone.exists("nav-cart")
+    assert phone.exists("search-input") and phone.exists("nav-login")
 
 
 def test_login_add_to_cart_and_checkout(phone, api):
@@ -32,6 +32,9 @@ def test_renamed_layout_still_works_through_test_ids(phone, reset, api):
     reset({"faults": ["layout_b"]})
     phone.login(*ALICE)
     phone.add_to_cart(8)
+    # the reset above ended the session the `api` fixture logged in with
+    token = api.post("/login", json={"email": ALICE[0], "password": ALICE[1]}).json()["token"]
+    api.headers["Authorization"] = f"Bearer {token}"
     assert any(i["product_id"] == 8 for i in api.get("/cart").json()["items"])
 
 
