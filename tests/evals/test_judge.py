@@ -37,7 +37,8 @@ def test_parse_verdict(text, verdict):
 def test_labels_cover_every_info_task_and_both_classes():
     labels = load_labels()
     assert len(labels) >= 50
-    info = {t.id for t in load_tasks(categories=["info"])}
+    # regression tasks reuse an original task's question, which is the one that is labelled
+    info = {t.id for t in load_tasks(categories=["info"]) if "regression" not in t.tags}
     assert {x["task_id"] for x in labels} == info
     for tid in info:
         assert {x["label"] for x in labels if x["task_id"] == tid} == {"correct", "incorrect"}
@@ -66,6 +67,25 @@ def test_judge_errors_are_recorded_not_raised():
     task = load_tasks(categories=["info"])[0]
     j = judge_answer(Boom(lambda s, u: ""), task, "x")
     assert j.verdict is None and "down" in j.reason
+
+
+def test_calibration_resumes_within_a_request_cap(tmp_path):
+    labels, saved = load_labels()[:5], tmp_path / "j.jsonl"
+
+    class Flaky(FakeLLM):
+        def complete(self, system, user, max_tokens=2048):
+            if len(self.calls) == 1:
+                self.calls.append((system, user))
+                raise RuntimeError("503")
+            return super().complete(system, user, max_tokens)
+    llm = Flaky(lambda s, u: '{"verdict": "correct", "reason": "r"}')
+    first = calibrate(llm, labels, saved=saved, max_requests=3)
+    assert (first["requests"], first["pending"], first["judge"]["n"]) == (3, 3, 2)     # the outage is not a verdict
+    assert "Partial" in calibration_report(first)
+    second = calibrate(llm, labels, saved=saved, max_requests=3)
+    assert (second["requests"], second["pending"], second["judge"]["n"]) == (3, 0, 5)
+    assert "Partial" not in calibration_report(second)
+    assert calibrate(llm, labels, saved=saved, max_requests=3)["requests"] == 0
 
 
 def test_calibrate_with_an_oracle_judge_gets_kappa_one():

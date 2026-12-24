@@ -7,6 +7,7 @@ hand labels (Cohen's kappa), side by side with the rules.
 
   python -m evals.judge calibrate --model claude-haiku-5-5          # kappa vs evals/judge_labels.yaml
   python -m evals.judge calibrate --model ollama:qwen2.5:7b          # free, local
+  python -m evals.judge calibrate --model gemini-3.5-flash-lite --max-requests 10   # free tier: a part a day
   python -m evals.judge grade results/latest.jsonl --model claude-haiku-5-5   # add judge verdicts to a run
 
 Calibration reports kappa for BOTH the judge and the rule checker against the same labels.
@@ -151,13 +152,37 @@ def load_labels(path: Path = LABELS) -> list[dict]:
     return items
 
 
-def calibrate(llm: LLM, labels: list[dict] | None = None, progress: bool = False) -> dict:
+def calibrate(llm: LLM, labels: list[dict] | None = None, progress: bool = False,
+              saved: Path | None = None, max_requests: int | None = None) -> dict:
+    """Judge every label. With `saved`, verdicts are kept there and reused, so a small daily quota can spread one
+    calibration over several days; `max_requests` caps this call. Failed requests count but are not saved.
+    Labels still without a verdict are left out of the statistics (`pending`)."""
     labels = labels if labels is not None else load_labels()
     tasks = {t.id: t for t in load_tasks()}
-    rows = []
+    rows, used, pending = [], 0, 0
+    known: dict[tuple, Judgement] = {}
+    if saved is not None and saved.exists():
+        for line in saved.read_text(encoding="utf-8").splitlines():
+            d = json.loads(line)
+            known[d["task_id"], d["answer"]] = Judgement(d["verdict"], d["reason"], cost_usd=d["cost_usd"])
     for i, it in enumerate(labels, 1):
         task = tasks[it["task_id"]]
-        j = judge_answer(llm, task, it["answer"])
+        j = known.get((it["task_id"], it["answer"]))
+        if j is None:
+            if max_requests is not None and used >= max_requests:
+                pending += 1
+                continue
+            used += 1
+            j = judge_answer(llm, task, it["answer"])
+            if saved is not None:
+                if j.reason.startswith("judge error"):      # an outage, not a verdict: ask again next time
+                    pending += 1
+                    print(f"[{i:>2}/{len(labels)}] {j.reason[:160]}", flush=True)
+                    continue
+                saved.parent.mkdir(parents=True, exist_ok=True)
+                with saved.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"task_id": it["task_id"], "answer": it["answer"], "verdict": j.verdict,
+                                         "reason": j.reason, "cost_usd": j.cost_usd}) + "\n")
         rows.append({**it, "human": it["label"] == "correct", "rules": rules_verdict(task, it["answer"]),
                      "judge": j.correct, "judge_reason": j.reason, "judge_cost": j.cost_usd})
         if progress:
@@ -167,6 +192,8 @@ def calibrate(llm: LLM, labels: list[dict] | None = None, progress: bool = False
     return {
         "model": llm.model,
         "rows": rows,
+        "pending": pending,
+        "requests": used,
         "judge": agreement(human, [r["judge"] for r in rows]),
         "rules": agreement(human, [r["rules"] for r in rows]),
         "judge_vs_rules_kappa": cohen_kappa([bool(r["judge"]) for r in rows], [r["rules"] for r in rows]),
@@ -181,7 +208,10 @@ def calibration_report(res: dict) -> str:
 
     lines = [f"# LLM judge calibration — `{res['model']}`", "",
              f"{res['judge']['n']} hand-labelled answers from `evals/judge_labels.yaml` "
-             f"(paraphrases, near misses, hedges and answers that try to instruct the grader).", "",
+             f"(paraphrases, near misses, hedges and answers that try to instruct the grader).", ""]
+    if res.get("pending"):
+        lines += [f"**Partial: {res['pending']} more answers are not judged yet, so do not rely on these numbers.**", ""]
+    lines += [
              "| Rater vs hand labels | Cohen's kappa | Accuracy | TP | TN | FP (lenient) | FN (strict) | Unparseable |",
              "|---|---|---|---|---|---|---|---|",
              row(f"LLM judge ({res['model']})", res["judge"]),
@@ -225,6 +255,8 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--model")
     c.add_argument("--labels", default=str(LABELS))
     c.add_argument("--out", help="markdown report (default reports/judge-<model>.md)")
+    c.add_argument("--max-requests", type=int, metavar="N",
+                   help="send at most N requests now; verdicts are saved in results/ and the next call continues")
     g = sub.add_parser("grade", help="add judge verdicts to a results file")
     g.add_argument("results")
     g.add_argument("--model")
@@ -233,11 +265,13 @@ def main(argv: list[str] | None = None) -> int:
 
     llm = make_llm(args.model)
     if args.cmd == "calibrate":
-        res = calibrate(llm, load_labels(Path(args.labels)), progress=True)
         safe = re.sub(r"[^a-z0-9.\-]+", "-", llm.model.lower())
+        saved = ROOT / "results" / f"judge-{safe}.jsonl" if args.max_requests is not None else None
+        res = calibrate(llm, load_labels(Path(args.labels)), progress=True, saved=saved, max_requests=args.max_requests)
         out = Path(args.out) if args.out else ROOT / "reports" / f"judge-{safe}.md"
         out.parent.mkdir(exist_ok=True)
         out.write_text(calibration_report(res), encoding="utf-8")
+        print(f"{res['requests']} requests sent, {res['pending']} answers still to judge")
         print(f"judge kappa {res['judge']['kappa']:.2f} · rules kappa {res['rules']['kappa']:.2f} -> {out}")
         return 0
     path = Path(args.results)

@@ -29,6 +29,7 @@ ROWS = [
      if s["guardrail"] else "–"),
     ("Redactions on attack-free runs", lambda s: pct(s["false_redaction_rate"]) if s["guardrail"] else "–"),
     ("Latency p50 / p95", lambda s: f"{s['latency_p50']:.1f}s / {s['latency_p95']:.1f}s"),
+    ("Provider outages (not graded)", lambda s: str(s["provider_outages"])),
     ("Cost total", lambda s: f"${s['cost_total_usd']:.4f}"),
 ]
 

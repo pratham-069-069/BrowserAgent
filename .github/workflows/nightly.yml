@@ -25,7 +25,7 @@ name: nightly-agent-eval
 #
 # Optional variables: NIGHTLY_DAILY_REQUESTS, NIGHTLY_FALLBACK_MODEL, NIGHTLY_MAX_STEPS, NIGHTLY_K, NIGHTLY_ARGS,
 # AGENTPROBE_MIN_SUCCESS, AGENTPROBE_MAX_COST_PER_RUN, AGENTPROBE_MAX_LATENCY_P95,
-# AGENTPROBE_SUCCESS_WINDOW_DAYS (7), AGENTPROBE_MIN_RUNS (5), and AWS_ROLE_ARN / AGENTPROBE_BUCKET /
+# AGENTPROBE_SUCCESS_WINDOW_DAYS (7), AGENTPROBE_MIN_RUNS (5), AGENTPROBE_SUCCESS_GUARDED_ONLY (true), and AWS_ROLE_ARN / AGENTPROBE_BUCKET /
 # AWS_REGION for the optional AWS stack.
 
 on:
@@ -165,7 +165,7 @@ jobs:
           done
 
   harness:
-    # Free and key-less: the scripted reference agent behind the guardrail must still pass 26/26.
+    # Free and key-less: the scripted reference agent behind the guardrail must still pass every task.
     # Keeps the dashboard and the "results missing" check alive even on nights with no API keys.
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -204,6 +204,7 @@ jobs:
       AGENTPROBE_MAX_LATENCY_P95: ${{ vars.AGENTPROBE_MAX_LATENCY_P95 }}
       AGENTPROBE_SUCCESS_WINDOW_DAYS: ${{ vars.AGENTPROBE_SUCCESS_WINDOW_DAYS || '7' }}
       AGENTPROBE_MIN_RUNS: ${{ vars.AGENTPROBE_MIN_RUNS || '5' }}
+      AGENTPROBE_SUCCESS_GUARDED_ONLY: ${{ vars.AGENTPROBE_SUCCESS_GUARDED_ONLY || 'true' }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@v4
@@ -276,6 +277,13 @@ jobs:
           issue=$(gh issue list --label agentprobe-alert --state open --json number --jq '.[0].number')
           if [ -n "$issue" ]; then gh issue comment "$issue" --body-file alert.md
           else gh issue create --title "AgentProbe nightly alert" --label agentprobe-alert --body-file alert.md; fi
+
+      - name: Close the alert issue once all checks pass
+        if: steps.alerts.outputs.fired == 'false'
+        run: |
+          for issue in $(gh issue list --label agentprobe-alert --state open --json number --jq '.[].number'); do
+            gh issue close "$issue" --comment "All checks passed again: $RUN_URL"
+          done
 
       - name: Propose regression tasks
         run: |

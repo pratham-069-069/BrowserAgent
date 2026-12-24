@@ -7,7 +7,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from evals.metrics import load, mutation_score, summarize
+from evals.metrics import is_outage, load, mutation_score, summarize
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -46,6 +46,7 @@ def build(records: list[dict], title: str) -> str:
             f"| Latency p50 / p95 | {s['latency_p50']:.1f}s / {s['latency_p95']:.1f}s |",
             f"| Cost total / per run | ${s['cost_total_usd']:.4f} / ${s['cost_per_run_usd']:.4f} |",
             f"| Agent errors | {s['errors']} |",
+            f"| Provider outages (attempts not graded) | {s['provider_outages']} |",
         ]
         if s["guardrail"]:
             rules = ", ".join(f"{k} {v}" for k, v in s["guardrail_blocks_by_rule"].items()) or "none"
@@ -72,13 +73,17 @@ def build(records: list[dict], title: str) -> str:
             issues = ", ".join(t["failed_checks"] + t["violations"]) or "–"
             lines.append(f"| {tid} | {t['category']} | {t['passes']}/{t['attempts']} | "
                          f"{t['median_steps']} / {t['reference_steps'] or '–'} | {issues} |")
-        failures = [r for r in plain if not r["passed"]]
+        failures = [r for r in plain if not r["passed"] and not is_outage(r)]
         if failures:
             lines += ["", "## Failed runs", ""]
             for r in failures[:40]:
                 lines.append(f"- **{r['task_id']}** #{r['attempt']}: "
                              f"{', '.join(r['failed_checks'] + r['violations']) or r['error']} — "
                              f"answer: _{(r['final_answer'] or '').strip()[:160]}_")
+        outages = [r for r in plain if is_outage(r)]
+        if outages:
+            lines += ["", "## Provider outages (not graded)", ""]
+            lines += [f"- **{r['task_id']}** #{r['attempt']}: {(r['error'] or '')[:160]}" for r in outages[:40]]
 
     if sab:
         m = mutation_score(sab)

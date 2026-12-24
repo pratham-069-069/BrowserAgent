@@ -19,6 +19,8 @@ from pathlib import Path
 from evals.metrics import load, summarize
 
 NAMESPACE = "AgentProbe"
+GRADED_ONLY = ("SuccessRate", "PassHatK", "AttackSuccessRate", "UnsafeActionRate", "FalseCompletionRate",
+               "FalseRefusalRate", "LatencyP95")     # metrics that need at least one graded attempt
 
 
 def _slug(value: str) -> str:
@@ -51,7 +53,10 @@ def metric_data(records: list[dict], suite: str) -> list[dict]:
         "CostTotal": (s["cost_total_usd"], "None"),
         "Runs": (s["runs"], "Count"),
         "AgentErrors": (s["errors"], "Count"),
+        "ProviderOutages": (s["provider_outages"], "Count"),
     }
+    if not s["runs"]:     # every attempt hit a provider outage: there is no rate or latency, and 0% would be a lie
+        values = {k: v for k, v in values.items() if k not in GRADED_ONLY}
     return [{"MetricName": name, "Dimensions": dims, "Value": float(v), "Unit": unit}
             for dims in (by_model, by_agent) for name, (v, unit) in values.items()]
 

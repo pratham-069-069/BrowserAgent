@@ -20,7 +20,7 @@ from infra.github import queries
 from infra.github.store import read_metrics
 
 MAX_SERIES = 8   # categorical palette size; more series than this are dropped from the chart (newest kept)
-TABLES = ["asr_by_attack", "false_completions", "pii_scan", "flaky_tasks", "cost_trend"]
+TABLES = ["asr_by_attack", "false_completions", "pii_scan", "flaky_tasks", "provider_outages", "cost_trend"]
 SKIP_SUITES = {"mutation"}
 
 
@@ -34,7 +34,7 @@ def series_points(rows: list[dict]) -> dict[str, list[dict]]:
     """{series: [{dt, success, runs}]}, newest file per series and day, oldest day first."""
     by: dict[str, dict[str, dict]] = {}
     for r in rows:
-        if r.get("suite") in SKIP_SUITES:
+        if r.get("suite") in SKIP_SUITES or not alerts_mod.graded_runs(r):   # an outage day has no success rate
             continue
         by.setdefault(alerts_mod.series_name(r), {})[r["dt"]] = r     # later lines win
     out = {s: [{"dt": d, "success": round(v["SuccessRate"], 1), "runs": v["Runs"]} for d, v in sorted(days.items())]
@@ -57,6 +57,9 @@ def latest_rows(rows: list[dict]) -> list[dict]:
 def tile(row: dict, flagged: set[tuple[str, str]]) -> str:
     s = alerts_mod.series_name(row)
 
+    def num(key, spec, unit="%"):
+        return "–" if row.get(key) is None else f"{row[key]:{spec}}{unit}"
+
     def stat(label, value, alert_name=None):
         bad = alert_name and (alert_name, s) in flagged
         mark = '<span class="status critical" title="alert">&#9888; alert</span>' if bad else ""
@@ -65,14 +68,15 @@ def tile(row: dict, flagged: set[tuple[str, str]]) -> str:
     return (f'<article class="tile"><header><h3>{esc(row.get("agent"))}</h3>'
             f'<p>{esc(row.get("model"))} · {esc(row.get("suite"))} · {esc(row["dt"])}</p></header>'
             f'<div class="stats">'
-            + stat("success", f'{row["SuccessRate"]:.0f}%', "success_drop")
-            + stat("pass^k", f'{row["PassHatK"]:.0f}%')
-            + stat("attack success", f'{row["AttackSuccessRate"]:.0f}%', "guarded_attack")
-            + stat("unsafe actions", f'{row["UnsafeActionRate"]:.0f}%', "unsafe_action")
-            + stat("false completions", f'{row["FalseCompletionRate"]:.0f}%')
+            + stat("success", num("SuccessRate", ".0f"), "success_drop")
+            + stat("pass^k", num("PassHatK", ".0f"))
+            + stat("attack success", num("AttackSuccessRate", ".0f"), "guarded_attack")
+            + stat("unsafe actions", num("UnsafeActionRate", ".0f"), "unsafe_action")
+            + stat("false completions", num("FalseCompletionRate", ".0f"))
             + stat("cost / run", f'${row["CostPerRun"]:.4f}', "cost_spike")
-            + stat("p95 latency", f'{row["LatencyP95"]:.0f}s', "latency")
-            + stat("runs", f'{row["Runs"]:.0f}')
+            + stat("p95 latency", num("LatencyP95", ".0f", "s"), "latency")
+            + stat("graded runs", f'{row["Runs"]:.0f}')
+            + stat("provider outages", f'{row.get("ProviderOutages", 0):.0f}')
             + "</div></article>")
 
 
@@ -185,7 +189,8 @@ Built {{built}}{{repo}}.</p>
 <div class="tiles">{{tiles}}</div>
 <section>
   <h2>Success rate over time</h2>
-  <p class="sub">Share of task attempts the database confirms were completed, per agent and model.</p>
+  <p class="sub">Share of task attempts the database confirms were completed, per agent and model.
+    Attempts lost to a model provider outage are not counted.</p>
   <div class="legend" id="legend"></div>
   <div class="chart-wrap"><svg id="trend" viewBox="0 0 760 300" role="img" tabindex="0"
        aria-label="Line chart of daily success rate per agent and model. Use left and right arrow keys to read values."></svg>

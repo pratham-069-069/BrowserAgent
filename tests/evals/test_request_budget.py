@@ -121,6 +121,7 @@ def test_success_alert_pools_a_window_and_waits_for_enough_runs():
 
 
 def test_openrouter_models_route_to_openrouter(monkeypatch):
+    pytest.importorskip("browser_use")       # requirements-agent.txt; ci installs it
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-not-a-real-key")
     from agent.browser_use_agent import make_llm as agent_llm
     from evals.llm import OpenRouterLLM, make_llm
@@ -196,6 +197,7 @@ def test_failed_provider_is_marked_and_not_called_again():
 
 
 def test_provider_down_versus_bad_output():
+    pytest.importorskip("browser_use")
     from browser_use.llm.exceptions import ModelProviderError
 
     from agent.browser_use_agent import is_provider_down

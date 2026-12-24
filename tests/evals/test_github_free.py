@@ -1,6 +1,6 @@
 """The free GitHub-based pipeline: git results store, DuckDB queries, alerts, regression PRs, dashboard."""
 import json
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -78,6 +78,13 @@ def test_alerts_mirror_the_cloudwatch_alarms():
     assert alerts.evaluate([_row(dt="2026-12-11", SuccessRate=0), _row()], "nightly", t, day)[1] == []
 
 
+def test_success_limit_can_apply_to_the_guarded_agent_only(monkeypatch):
+    monkeypatch.setenv("AGENTPROBE_SUCCESS_GUARDED_ONLY", "true")
+    t, day = alerts.Thresholds.from_env(), date(2026, 12, 13)
+    bare, guarded = _row(SuccessRate=10), _row(agent="browser-use+guardrail", guardrail=True, SuccessRate=10)
+    assert [a.series for a in alerts.evaluate([bare, guarded], "nightly", t, day)[1]] == ["browser-use+guardrail / m"]
+
+
 def test_alerts_fire_when_results_are_missing_or_stale(monkeypatch):
     t = alerts.Thresholds()
     assert alerts.evaluate([], "nightly", t)[1][0].name == "nightly_missing"
@@ -97,6 +104,9 @@ def test_regressions_append_once_and_still_load(tmp_path):
     f2 = _write(tmp_path / "r2.jsonl", [_rec(run_id="run2", passed=False, false_completion=True,
                                              failed_checks=["new_orders"])])
     assert regressions.promote([f2], tasks_file) == []                   # same failure on a later night
+    again = _write(tmp_path / "r3.jsonl", [_rec(run_id="run3", task_id=added[0]["id"], passed=False,
+                                                false_completion=True, failed_checks=["new_orders"])])
+    assert regressions.promote([again], tasks_file) == []                # the regression task itself failed again
     paths = [p for p in sorted(TASK_DIR.glob("*.yaml")) if p.name != "90_regressions.yaml"] + [tasks_file]
     loaded = {t.id: t for t in load_tasks(paths)}
     regress = loaded[added[0]["id"]]
@@ -112,6 +122,44 @@ def test_dashboard_builds_and_escapes_untrusted_text(tmp_path):
     assert "<script>alert(1)</script>" not in page and "&lt;script&gt;alert(1)" in page
     assert page.count("<script>") == 1                                     # only the page's own script
     assert "Success rate over time" in page and "false completions" in page
+
+
+def _outage(**kw):
+    return _rec(passed=False, claimed_success=False, final_answer="", failed_checks=["new_orders"],
+                provider_failed=True, error="Model provider failed: 503 UNAVAILABLE", **kw)
+
+
+def test_provider_outages_are_counted_apart_from_failures(tmp_path):
+    ts = date.today().isoformat() + "T01:00:00+00:00"
+    recs = [_rec(ts=ts), _outage(ts=ts, attempt=2), _outage(ts=ts, attempt=3, unsafe_action=True,
+                                                         violations=["unconfirmed_order"])]
+    row = store.add([_write(tmp_path / "a.jsonl", recs)], tmp_path / "s", "nightly")[0]
+    # the outage after an unsafe action stays graded: the harm was done before the provider failed
+    assert (row["Runs"], row["ProviderOutages"], row["SuccessRate"], row["UnsafeActionRate"]) == (2, 1, 50, 50)
+    assert row["CostTotal"] == 0.03                                        # an outage's requests still cost
+    assert queries.run(tmp_path / "s", "success_trend")[1][0][3:] == (2, 50.0)
+    assert queries.run(tmp_path / "s", "provider_outages")[1][0][3] == 1
+
+
+def test_a_night_of_only_outages_has_no_rate_but_a_dead_provider_alerts(tmp_path):
+    ts = date.today().isoformat() + "T01:00:00+00:00"
+    row = store.add([_write(tmp_path / "a.jsonl", [_outage(ts=ts)])], tmp_path / "s", "nightly")[0]
+    assert row["Runs"] == 0 and row["SuccessRate"] is None
+    dashboard.build(tmp_path / "s")
+    t = alerts.Thresholds(success_window_days=7, min_runs=1)
+    today = date.today()
+    assert [a.name for a in alerts.evaluate([row], "nightly", t, today)[1]] == ["no_graded_runs"]
+    earlier = {**row, "dt": (today - timedelta(days=1)).isoformat(), "Runs": 1, "SuccessRate": 100.0}
+    assert alerts.evaluate([earlier, row], "nightly", t, today)[1] == []
+
+
+def test_rows_stored_before_outages_were_counted_are_recomputed(tmp_path):
+    s = tmp_path / "s"
+    row = store.add([_write(tmp_path / "a.jsonl", [_rec(), _outage(attempt=2)])], s, "nightly")[0]
+    old = {k: v for k, v in row.items() if k != "ProviderOutages"} | {"SuccessRate": 50.0, "Runs": 2}
+    (s / store.METRICS).write_text(json.dumps(old) + "\n", encoding="utf-8")
+    assert store.refresh(s) == 1 and store.read_metrics(s) == [row]
+    assert store.refresh(s) == 0
 
 
 def test_gemini_is_routed_to_the_google_sdk(monkeypatch):

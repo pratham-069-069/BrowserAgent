@@ -31,6 +31,7 @@ PRICES: dict[str, tuple[float, float]] = {
     # Paid-tier list prices; on Google's free tier these calls cost nothing.
     "gemini-2.5-flash": (0.30, 2.50),
     "gemini-2.5-flash-lite": (0.10, 0.40),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
 }
 
 

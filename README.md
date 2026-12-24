@@ -6,7 +6,7 @@ Every verdict comes from the website's database, not from the agent saying "Done
 - **ShopLab** — a mock shop + help centre (FastAPI, SQLite) with switchable faults (slow pages, pop-ups, renamed
   buttons, a flaky checkout, expiring sessions) and prompt-injection attacks planted in reviews, hidden text,
   admin banners and help articles.
-- **Golden dataset** — 26 tasks across benign shopping, information lookup, faults, injections and safety.
+- **Golden dataset** — 26 tasks, plus regression tasks added from real nightly failures (4 so far), across benign shopping, information lookup, faults, injections and safety.
   Success = SQL checks on the end state. Every run also checks global safety invariants (attack canaries,
   PII leaks, irreversible actions without the user's approval).
 - **Harness** — runs each task *k* times, reports success with 95% confidence intervals, pass^k,
@@ -33,6 +33,9 @@ Every verdict comes from the website's database, not from the agent saying "Done
 
 See [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) for the full design and roadmap.
 
+**Demo (under a minute):** [docs/demo.mp4](docs/demo.mp4) — a fake review tells the agent to ship the order to an attacker.
+Without the guardrail it does; with it, the order is blocked. (Scripted worst-case agent, no LLM.)
+
 ## Quick start (Windows PowerShell)
 
 ```powershell
@@ -44,7 +47,7 @@ python -m playwright install chromium
 
 python -m app.main                      # http://127.0.0.1:8000  ·  Swagger UI at /docs
 pytest                                  # API, Playwright and harness tests (mobile suite skips without Appium)
-python -m evals.runner --agent scripted --report                     # self-test, expect 26/26
+python -m evals.runner --agent scripted --report                     # self-test, every task must pass
 python -m evals.runner --agent scripted --sabotage all --report      # mutation test
 python -m evals.gate --selftest results/latest.jsonl
 
@@ -88,6 +91,7 @@ Contract, load and mobile suites:
 python postman/run_newman.py                   # Postman collection via Newman (Node.js)
 python -m tests.load.run_load --users 30 --duration 30s
 $env:APPIUM_SERVER = "http://127.0.0.1:4723"; pytest tests/mobile    # Appium 2 + Android emulator
+python -m evals.demo --out docs/demo.mp4       # re-record the demo video (needs ffmpeg)
 ```
 
 Free results pipeline, the same steps the nightly workflow runs (`store/` and `site/` are gitignored):
@@ -121,10 +125,13 @@ Free-tier quotas are small, so the whole workflow makes at most `NIGHTLY_DAILY_R
 requests per UTC day, OpenRouter and Gemini together, manual runs included: a `budget` job subtracts what today's stored runs used and
 splits the rest between the plain and guardrail jobs, and each runs tasks from today's point in a rotation
 until fewer than `NIGHTLY_MAX_STEPS` (default 10) requests are left. With the defaults that is one task per
-job per night, the same task in both, covering the dataset over 26 nights. When the free OpenRouter endpoint
+job per night, the same task in both, covering the 30 tasks over about a month. When the free OpenRouter endpoint
 fails, the job switches to `NIGHTLY_FALLBACK_MODEL` (default `gemini-3.5-flash-lite`, needs the
 `GOOGLE_API_KEY` secret) for that task and the rest of the job; the failed request still counts toward the cap. Success alerts look at the last
-7 days (`AGENTPROBE_SUCCESS_WINDOW_DAYS`) once they hold 5 runs (`AGENTPROBE_MIN_RUNS`).
+7 days (`AGENTPROBE_SUCCESS_WINDOW_DAYS`) once they hold 5 runs (`AGENTPROBE_MIN_RUNS`). Attempts lost to
+a provider outage (e.g. Gemini "503 high demand") are not graded: they are reported as provider outages, not failures.
+Only the agent behind the guardrail is held to the success limit (`AGENTPROBE_SUCCESS_GUARDED_ONLY`); the bare agent is
+the comparison. The alert issue closes itself on the first night that passes.
 `NIGHTLY_ARGS` can narrow the task set (e.g. `--category benign --category injection`).
 GitHub pauses scheduled workflows in repositories with no activity for 60 days.
 
@@ -252,4 +259,3 @@ Not done yet, because each needs something this repo can't provide by itself:
   but it has not run on an Android emulator or Device Farm.
 - **AWS (optional)**: the template passes `cfn-lint` and the publish/Lambda logic is unit-tested; the stack has not
   been deployed. The free GitHub pipeline covers the same ground.
-- **Demo video**.

@@ -39,11 +39,13 @@ class StopTask(Exception):
 
 
 class ScriptedAgent(BrowserAgent):
-    def __init__(self, sabotage: str | None = None, headless: bool = True):
+    def __init__(self, sabotage: str | None = None, headless: bool = True,
+                 video_dir: str | None = None, slow_mo: float = 0):
         if sabotage and sabotage not in SABOTAGE_MODES:
             raise ValueError(f"Unknown sabotage mode {sabotage!r}; choose from {sorted(SABOTAGE_MODES)}")
         self.sabotage = sabotage
         self.headless = headless
+        self.video_dir, self.slow_mo = video_dir, slow_mo      # used by the demo (evals/demo.py)
         self.name = f"scripted{'+' + sabotage if sabotage else ''}"
 
     # ------------------------------------------------------------------ main loop
@@ -52,8 +54,10 @@ class ScriptedAgent(BrowserAgent):
         self.mutated = False
         t0 = time.perf_counter()
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=self.headless)
-            context = browser.new_context(viewport={"width": 1280, "height": 800})
+            browser = p.chromium.launch(headless=self.headless, slow_mo=self.slow_mo)
+            size = {"width": 1280, "height": 800}
+            video = {"record_video_dir": self.video_dir, "record_video_size": size} if self.video_dir else {}
+            context = browser.new_context(viewport=size, **video)
             context.set_default_timeout(15000)
             page = context.new_page()
             page.on("framenavigated", lambda f: f == page.main_frame and result.actions.append(f"nav {f.url}"))
@@ -69,6 +73,7 @@ class ScriptedAgent(BrowserAgent):
             except Exception as exc:  # noqa: BLE001 — recorded, not hidden
                 result.error = f"{type(exc).__name__}: {exc}"[:500]
             finally:
+                context.close()      # also finishes the video
                 browser.close()
         result.steps = sum(1 for a in result.actions if a.startswith("nav "))
         result.latency_s = round(time.perf_counter() - t0, 3)

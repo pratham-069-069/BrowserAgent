@@ -27,10 +27,14 @@ def reason_of(task: dict) -> str:
 
 
 def merge(existing: list[dict], new: list[dict]) -> list[dict]:
-    """Tasks from `new` whose (extends, reason) is not already present."""
+    """Tasks from `new` whose (extends, reason) is not already present.
+
+    When a regression task itself fails again, it counts as its original task: no regressions of regressions."""
+    origin = {t["id"]: t.get("extends") for t in existing}
     seen = {(t.get("extends"), reason_of(t)) for t in existing}
     added = []
     for t in new:
+        t = {**t, "extends": origin.get(t["extends"], t["extends"])}
         key = (t["extends"], reason_of(t))
         if key not in seen:
             seen.add(key)
